@@ -309,6 +309,12 @@ public partial class UserSettings : ObservableObject
     public partial string LastKnownVersion { get; set; }
 
     /// <summary>
+    /// Last app version whose changelog was successfully opened.
+    /// </summary>
+    [ObservableProperty]
+    public partial string LastViewedChangelogVersion { get; set; }
+
+    /// <summary>
     /// Show seekbar if the player supports it
     /// </summary>
     [ObservableProperty]
@@ -498,6 +504,12 @@ public partial class UserSettings : ObservableObject
     /// </summary>
     [ObservableProperty]
     public partial bool TaskbarWidgetShowPauseOverlay { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the media player's icon is shown on the taskbar widget album art.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool TaskbarWidgetShowMediaPlayerIcon { get; set; }
 
     /// <summary>
     /// Whether taskbar widget controls (pause, previous, next) are enabled.
@@ -841,8 +853,29 @@ public partial class UserSettings : ObservableObject
     /// Gets whether premium features are unlocked (runtime only, not persisted)
     /// </summary>
     [XmlIgnore]
+    [NotifyPropertyChangedFor(nameof(IsPremiumUnlockedBannerOpen))]
     [ObservableProperty]
     public partial bool IsPremiumUnlocked { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the premium unlocked banner has been closed.
+    /// </summary>
+    [NotifyPropertyChangedFor(nameof(IsPremiumUnlockedBannerOpen))]
+    [ObservableProperty]
+    public partial bool PremiumUnlockedBannerClosedOnce { get; set; }
+
+    [XmlIgnore]
+    public bool IsPremiumUnlockedBannerOpen
+    {
+        get => IsStoreVersion && IsPremiumUnlocked && !PremiumUnlockedBannerClosedOnce;
+        set
+        {
+            if (!value && IsStoreVersion && IsPremiumUnlocked)
+            {
+                PremiumUnlockedBannerClosedOnce = true;
+            }
+        }
+    }
 
     /// <summary>
     /// Gets or sets the opacity level of the acrylic blur effect.
@@ -856,6 +889,7 @@ public partial class UserSettings : ObservableObject
     /// <summary>
     /// Gets whether this is a Store version. Once false, always false (only if last known version was not null).
     /// </summary>
+    [NotifyPropertyChangedFor(nameof(IsPremiumUnlockedBannerOpen))]
     [ObservableProperty]
     public partial bool IsStoreVersion { get; set; }
 
@@ -939,6 +973,7 @@ public partial class UserSettings : ObservableObject
         LockKeysBoldUi = false;
         LockKeysMonitorPreference = 0;
         LastKnownVersion = string.Empty;
+        LastViewedChangelogVersion = string.Empty;
         SeekbarEnabled = false;
         PauseOtherSessionsEnabled = false;
         PinnedSessionId = string.Empty;
@@ -965,6 +1000,7 @@ public partial class UserSettings : ObservableObject
         TaskbarWidgetHideCompletely = false;
         TaskbarWidgetFixedWidth = false;
         TaskbarWidgetShowPauseOverlay = true;
+        TaskbarWidgetShowMediaPlayerIcon = true;
         TaskbarWidgetControlsEnabled = false;
         TaskbarWidgetControlsPosition = 1;
         TaskbarWidgetAnimated = true;
@@ -1151,6 +1187,12 @@ public partial class UserSettings : ObservableObject
         UpdateTaskbar();
     }
 
+    partial void OnTaskbarWidgetAutoHideChanged(bool oldValue, bool newValue)
+    {
+        if (oldValue == newValue || _initializing) return;
+        UpdateTaskbar();
+    }
+
     partial void OnTaskbarWidgetHideCompletelyChanged(bool oldValue, bool newValue)
     {
         if (oldValue == newValue || _initializing) return;
@@ -1164,6 +1206,12 @@ public partial class UserSettings : ObservableObject
     }
 
     partial void OnTaskbarWidgetShowPauseOverlayChanged(bool oldValue, bool newValue)
+    {
+        if (oldValue == newValue || _initializing) return;
+        UpdateTaskbar();
+    }
+
+    partial void OnTaskbarWidgetShowMediaPlayerIconChanged(bool oldValue, bool newValue)
     {
         if (oldValue == newValue || _initializing) return;
         UpdateTaskbar();

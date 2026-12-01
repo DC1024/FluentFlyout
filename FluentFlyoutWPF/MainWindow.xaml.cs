@@ -59,7 +59,6 @@ public partial class MainWindow : MicaWindow
     private bool _alwaysDisplay = SettingsManager.Current.MediaFlyoutAlwaysDisplay;
     private bool _mediaSessionSupportsSeekbar = false; // default off to handle initialization
     private bool _acrylicEnabled = false; // default off to handle initialization
-    private int _themeOption = SettingsManager.Current.AppTheme;
 
     static Mutex singleton = new Mutex(true, "FluentFlyout"); // to prevent multiple instances of the app
     private bool _volumeShortcutKeyDown;
@@ -148,11 +147,14 @@ public partial class MainWindow : MicaWindow
     /// <summary>开闸：已确认 Explorer 就绪，或已确认没必要继续等。</summary>
     internal static void ReleaseExplorerGate() => Interlocked.Exchange(ref _explorerRestartGateUntil, 0);
 
+    private readonly FantCover _songCover;
+
     public MainWindow()
     {
         DataContext = SettingsManager.Current;
         WindowHelper.SetNoActivate(this); // prevents some fullscreen apps from minimizing
         InitializeComponent();
+        _songCover = new FantCover(SongImageBorder, SongImage);
         WindowHelper.SetTopmost(this); // more prevention of fullscreen apps minimizing
 
         _displayRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -288,16 +290,24 @@ public partial class MainWindow : MicaWindow
         {
             LocalizationManager.ApplyLocalization();
 
+            string currentVersion;
             try // update last known version. gets the version of the app, works only in release mode
             {
                 var version = Package.Current.Id.Version;
-                SettingsManager.Current.LastKnownVersion = $"v{version.Major}.{version.Minor}.{version.Build}";
+                currentVersion = $"v{version.Major}.{version.Minor}.{version.Build}";
             }
             catch
             {
-                SettingsManager.Current.LastKnownVersion = "debug";
+                currentVersion = "debug";
             }
 
+            if (string.IsNullOrWhiteSpace(SettingsManager.Current.LastViewedChangelogVersion))
+            {
+                SettingsManager.Current.LastViewedChangelogVersion =
+                    string.IsNullOrWhiteSpace(previousVersion) ? currentVersion : previousVersion;
+            }
+
+            SettingsManager.Current.LastKnownVersion = currentVersion;
             Logger.Info($"Current version: {SettingsManager.Current.LastKnownVersion}");
 
             Notifications.ShowFirstOrUpdateNotification(previousVersion, SettingsManager.Current.LastKnownVersion);
@@ -820,8 +830,9 @@ public partial class MainWindow : MicaWindow
 
         var playbackInfo = activeSession.ControlSession.GetPlaybackInfo();
         var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+        var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(activeSession.Id).Item2;
         BitmapHelper.GetDominantColors(1);
-        taskbarWindow?.UpdateUi(songInfo.Title, songInfo.Artist, thumbnail, playbackInfo.PlaybackStatus, playbackInfo.Controls);
+        taskbarWindow?.UpdateUi(songInfo.Title, songInfo.Artist, thumbnail, playbackInfo.PlaybackStatus, playbackInfo.Controls, mediaPlayerIcon);
     }
 
     public void reportBug(object? sender, EventArgs e)
@@ -883,10 +894,11 @@ public partial class MainWindow : MicaWindow
         if (tbSongInfo != null)
         {
             var tbThumbnail = BitmapHelper.GetThumbnail(tbSongInfo.Thumbnail);
+            var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(focusedSession.Id).Item2;
             BitmapHelper.GetDominantColors(1);
             var tbPlayback = focusedSession.ControlSession.GetPlaybackInfo();
 
-            taskbarWindow?.UpdateUi(tbSongInfo.Title, tbSongInfo.Artist, tbThumbnail, tbPlayback?.PlaybackStatus, tbPlayback?.Controls);
+            taskbarWindow?.UpdateUi(tbSongInfo.Title, tbSongInfo.Artist, tbThumbnail, tbPlayback?.PlaybackStatus, tbPlayback?.Controls, mediaPlayerIcon);
         }
 
         if (IsVisible)
@@ -935,9 +947,10 @@ public partial class MainWindow : MicaWindow
         previousMediaPropertyThumbnail = checkThumbnail;
 
         var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+        var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(currentActiveSession.Id).Item2;
         BitmapHelper.GetDominantColors(1);
 
-        taskbarWindow?.UpdateUi(songInfo.Title, songInfo.Artist, thumbnail, playbackInfo.PlaybackStatus, playbackInfo.Controls);
+        taskbarWindow?.UpdateUi(songInfo.Title, songInfo.Artist, thumbnail, playbackInfo.PlaybackStatus, playbackInfo.Controls, mediaPlayerIcon);
 
         pauseOtherMediaSessionsIfNeeded(mediaSession);
 
@@ -1063,23 +1076,7 @@ public partial class MainWindow : MicaWindow
                 }
             }
 
-            bool mediaKeysPressed = vkCode == 0xB3 || vkCode == 0xB0 || vkCode == 0xB1 || vkCode == 0xB2; // Play/Pause, next, previous, stop
-            bool volumeKeysPressed = vkCode == 0xAD || vkCode == 0xAE || vkCode == 0xAF; // Mute, Volume Down, Volume Up
-
-            // MainWindow.WndProc() also handles media and volume keys
-            if (mediaKeysPressed || volumeKeysPressed)
-            {
-                bool result = false;
-                if (mediaKeysPressed || (!SettingsManager.Current.MediaFlyoutVolumeKeysExcluded && volumeKeysPressed))
-                    result = TryShowMediaFlyoutDebounced();
-
-                ShowVolumeFlyout();
-
-                if (!result)
-                {
-                    return CallNextHookEx(_hookId, nCode, wParam, lParam);
-                }
-            }
+            // Don't check media/volume: WndProc() already handles media and volume keys, so it's redundant and can cause triggers even on rebound keys.
 
             if (SettingsManager.Current.LockKeysEnabled
                 && !FullscreenDetector.IsFullscreenApplicationRunning()
@@ -1270,7 +1267,7 @@ public partial class MainWindow : MicaWindow
             {
                 SongTitle.Text = "No media playing";
                 SongArtist.Text = string.Empty;
-                SongImage.ImageSource = null;
+                _songCover.Source = null;
                 SymbolPlayPause.Symbol = Wpf.Ui.Controls.SymbolRegular.Stop16;
                 ControlPlayPause.IsEnabled = false;
                 ControlPlayPause.Opacity = 0.35;
@@ -1372,8 +1369,7 @@ public partial class MainWindow : MicaWindow
                 }
 
                 // acrylic effect setting
-                if (SettingsManager.Current.MediaFlyoutAcrylicWindowEnabled != _acrylicEnabled
-                || SettingsManager.Current.AppTheme != _themeOption) // if theme changes, reapply acrylic for updated background color
+                if (SettingsManager.Current.MediaFlyoutAcrylicWindowEnabled != _acrylicEnabled)
                 {
                     _acrylicEnabled = SettingsManager.Current.MediaFlyoutAcrylicWindowEnabled;
                     ToggleBlur(); // called enabled but it actually toggles based on the setting
@@ -1389,7 +1385,7 @@ public partial class MainWindow : MicaWindow
                 SongTitle.Text = songInfo.Title;
                 SongArtist.Text = songInfo.Artist;
                 var image = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
-                SongImage.ImageSource = image;
+                _songCover.Source = image;
 
                 // set tooltip
                 SongInfoStackPanel.ToolTip = string.Empty;
@@ -1923,11 +1919,14 @@ public partial class MainWindow : MicaWindow
                 return 0;
 
             bool result = false;
-            if (isMediaCommand || (!SettingsManager.Current.MediaFlyoutVolumeKeysExcluded && isVolumeCommand))
-                result = TryShowMediaFlyoutDebounced();
 
-            if (isVolumeCommand)
+            if (isMediaCommand || isVolumeCommand)
+            {
+                if (isMediaCommand || (!SettingsManager.Current.MediaFlyoutVolumeKeysExcluded && isVolumeCommand))
+                    result = TryShowMediaFlyoutDebounced();
+
                 ShowVolumeFlyout();
+            }
 
             if (!result && !isVolumeCommand)
             {
@@ -2022,12 +2021,10 @@ public partial class MainWindow : MicaWindow
             {
                 // update theme for taskbar widget since it's independent from the main app theme
                 ThemeManager.UpdateTaskbarWidget();
-                // update Acrylic windows background colors
-                WindowBlurHelper.AdjustBlurOpacityForAllWindows(SettingsManager.Current.AcrylicBlurOpacity);
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "Failed to apply theme changes to taskbar widgets or Acrylic windows");
+                Logger.Error(ex, "Failed to apply theme changes to the taskbar widget");
             }
             return 0;
         }
