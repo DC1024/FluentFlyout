@@ -1,7 +1,7 @@
 <h1 align="center">FluentFlyout Lyrics</h1>
 
 <p align="center">
-  <a href="README.md">English</a> | <a href="README.zh.md">简体中文</a> | <strong>Nederlands</strong> | <a href="README.tr.md">Türkçe</a> | <a href="README.ru.md">Русский</a> | <a href="README.kr.md">한국어</a>
+  <a href="README.md">English</a> | <a href="README.zh.md">简体中文</a> | <strong>Nederlands</strong> | <a href="README.tr.md">Türkçe</a> | <a href="README.ru.md">Русский</a> | <a href="README.kr.md">한국어</a> | <a href="README.vi.md">Tiếng Việt</a>
 </p>
 
 ---
