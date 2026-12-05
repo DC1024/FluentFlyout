@@ -63,7 +63,7 @@ public partial class MainWindow : MicaWindow
     static Mutex singleton = new Mutex(true, "FluentFlyout"); // to prevent multiple instances of the app
     private bool _volumeShortcutKeyDown;
     private NextUpWindow? nextUpWindow = null; // to prevent multiple instances of NextUpWindow
-    private string currentTitle = ""; // to prevent NextUpWindow from showing the same song
+    private (string Session, string Title, string Artist)? lastNextUpTrack;
 
     private readonly int _seekbarUpdateInterval = 300;
     private readonly Timer _positionTimer;
@@ -889,7 +889,17 @@ public partial class MainWindow : MicaWindow
     }
 
     // for determining whether MediaPropertyChanged has no changes
-    private string previousMediaProperty = "";
+    private ((string Session, string Title, string Artist) Track, GlobalSystemMediaTransportControlsSessionPlaybackStatus Status)? previousMediaProperty;
+
+    internal enum NextUpAction { None, Show, UpdateCover, Close }
+
+    internal static NextUpAction DecideNextUp(bool playing, bool flyoutVisible, bool windowOpen, bool sameTrack, bool hasTitle)
+    {
+        if (!playing || flyoutVisible || !hasTitle) return windowOpen ? NextUpAction.Close : NextUpAction.None;
+        if (!sameTrack) return NextUpAction.Show;
+        return windowOpen ? NextUpAction.UpdateCover : NextUpAction.None;
+    }
+
     private int previousMediaPropertyThumbnail = 0;
     private void MediaManager_OnAnyMediaPropertyChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionMediaProperties mediaProperties)
     {
@@ -913,15 +923,11 @@ public partial class MainWindow : MicaWindow
 
         var playbackInfo = currentActiveSession.ControlSession.GetPlaybackInfo();
 
-        string check = songInfo.Title + songInfo.Artist + playbackInfo.PlaybackStatus;
+        var track = (currentActiveSession.Id, songInfo.Title, songInfo.Artist);
+        var check = (track, playbackInfo.PlaybackStatus);
         int checkThumbnail = BitmapHelper.GetStableThumbnailHash(songInfo.Thumbnail);
-        bool onlyThumbnailChanged = false;
-        if (previousMediaProperty == check)
-        {
-            onlyThumbnailChanged = true;
-            if (previousMediaPropertyThumbnail == checkThumbnail)
-                return; // prevent multiple calls for the same song info
-        }
+        if (previousMediaProperty == check && previousMediaPropertyThumbnail == checkThumbnail)
+            return;
 
         previousMediaProperty = check;
         previousMediaPropertyThumbnail = checkThumbnail;
@@ -936,42 +942,29 @@ public partial class MainWindow : MicaWindow
 
         if (SettingsManager.Current.NextUpEnabled && !FullscreenDetector.IsFullscreenApplicationRunning()) // show NextUpWindow if enabled in settings
         {
-            void createNewNextUpWindow()
+            Dispatcher.Invoke(() =>
             {
-                Dispatcher.Invoke(() =>
-                {
-                    if (nextUpWindow == null && playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) // double-check within the Dispatcher to prevent race conditions
-                    {
-                        nextUpWindow = new NextUpWindow(songInfo.Title, songInfo.Artist, thumbnail);
-                        currentTitle = songInfo.Title;
-                        nextUpWindow.Closed += (s, e) => nextUpWindow = null; // set nextUpWindow to null when closed
-                    }
-                });
-            }
-
-            if (nextUpWindow == null && IsVisible == false && songInfo.Thumbnail != null && currentTitle != songInfo.Title)
-            {
-                createNewNextUpWindow();
-            }
-            else if (nextUpWindow != null && !onlyThumbnailChanged)
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    if (nextUpWindow != null)
-                    {
-                        WindowHelper.SetVisibility(nextUpWindow, false); // prevents rare flickering during rapid closing
-                        nextUpWindow.Close(); // must be cleared by the Closed event
-                    }
-                });
-                createNewNextUpWindow();
-            }
-            else if (nextUpWindow != null && songInfo.Thumbnail != null)
-            {
-                Dispatcher.Invoke(() =>
+                var action = DecideNextUp(playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                    IsVisible, nextUpWindow != null, lastNextUpTrack == track, !string.IsNullOrWhiteSpace(songInfo.Title));
+                if (action == NextUpAction.UpdateCover)
                 {
                     nextUpWindow?.UpdateThumbnail(thumbnail);
-                });
-            }
+                    return;
+                }
+                if (action == NextUpAction.None) return;
+                if (nextUpWindow != null)
+                {
+                    WindowHelper.SetVisibility(nextUpWindow, false);
+                    nextUpWindow.Close();
+                }
+                if (action == NextUpAction.Show)
+                {
+                    var window = new NextUpWindow(songInfo.Title, songInfo.Artist, thumbnail);
+                    nextUpWindow = window;
+                    lastNextUpTrack = track;
+                    window.Closed += (_, _) => { if (nextUpWindow == window) nextUpWindow = null; };
+                }
+            });
         }
 
         if (IsVisible)
