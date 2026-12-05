@@ -1,7 +1,7 @@
+using FluentFlyoutWPF.Classes.Utils;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
-using FluentFlyoutWPF.Classes.Utils;
 using Windows.ApplicationModel;
 
 namespace FluentFlyoutWPF.Classes.Services;
