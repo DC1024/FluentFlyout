@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using FluentFlyoutWPF.Classes.Clients;
+using FluentFlyoutWPF.Classes.Utils;
 using NLog;
 using System.Net.Http;
 using System.Text.Json;
@@ -25,6 +26,7 @@ public static class UpdateCheckerService
         public string NewestVersion { get; set; } = string.Empty;
         public string UpdateUrl { get; set; } = string.Empty;
         public DateTime CheckedAt { get; set; }
+        public bool NoRelease { get; set; }
         public bool Success { get; set; }
     }
 
@@ -42,12 +44,26 @@ public static class UpdateCheckerService
 
         try
         {
-            var response = await FluentFlyoutApiClient.GetStringAsync(ApiEndpoint);
-            using var json = JsonDocument.Parse(response);
-
-            result.NewestVersion = json.RootElement.GetProperty("version").GetString() ?? string.Empty;
-            result.UpdateUrl = json.RootElement.GetProperty("url").GetString() ?? string.Empty;
-            result.IsUpdateAvailable = Version.Parse(result.NewestVersion.TrimStart('v')) > Version.Parse(currentVersion.TrimStart('v'));
+            if (StartupRegistration.IsPackaged)
+            {
+                var response = await FluentFlyoutApiClient.GetStringAsync(ApiEndpoint);
+                using var json = JsonDocument.Parse(response);
+                result.NewestVersion = json.RootElement.GetProperty("version").GetString() ?? string.Empty;
+                result.UpdateUrl = json.RootElement.GetProperty("url").GetString() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(result.UpdateUrl)) result.UpdateUrl = "https://fluentflyout.com/changelog/";
+            }
+            else
+            {
+                var release = await PortableRelease.LatestAsync();
+                if (release == null)
+                {
+                    result.NoRelease = true;
+                    return result;
+                }
+                result.NewestVersion = release.Tag;
+                result.UpdateUrl = release.Url;
+            }
+            result.IsUpdateAvailable = PortableRelease.ParseVersion(result.NewestVersion) > PortableRelease.ParseVersion(currentVersion);
             result.Success = true;
 
             Logger.Info($"Update check complete. Current: {currentVersion}, Newest: {result.NewestVersion}, Update available: {result.IsUpdateAvailable}");

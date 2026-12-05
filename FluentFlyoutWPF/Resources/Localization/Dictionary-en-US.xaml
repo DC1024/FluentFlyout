@@ -256,6 +256,7 @@ You can help contribute translations on</System:String>
     <System:String x:Key="ChangelogViewAllUpdatesButton">View all updates</System:String>
     <System:String x:Key="SearchSettings">Search settings</System:String>
     <System:String x:Key="UpdateAvailable">Update available</System:String>
+    <System:String x:Key="NoReleaseInfo">No published release information. Check again later.</System:String>
     <System:String x:Key="CheckUpdatesIdle">Check for updates</System:String>
     <System:String x:Key="CheckUpdatesFailed">Unable to check for updates. Try again.</System:String>
     <System:String x:Key="UpToDate">Up to date</System:String>

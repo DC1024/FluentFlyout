@@ -67,6 +67,9 @@
                                         <DataTrigger Binding="{Binding Status}" Value="Checking">
                                             <Setter Property="Text" Value="{DynamicResource CheckingForUpdates}" />
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="NoRelease">
+                                            <Setter Property="Text" Value="{DynamicResource NoReleaseInfo}" />
+                                        </DataTrigger>
                                         <DataTrigger Binding="{Binding Status}" Value="Failed">
                                             <Setter Property="Text" Value="{DynamicResource CheckUpdatesFailed}" />
                                         </DataTrigger>

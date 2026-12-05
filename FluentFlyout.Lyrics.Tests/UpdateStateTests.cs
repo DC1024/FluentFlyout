@@ -6,6 +6,22 @@ namespace FluentFlyout.Lyrics.Tests;
 
 public class UpdateStateTests
 {
+    [Theory]
+    [InlineData("v1.0.0", "1.0.0.0", 0)]
+    [InlineData("v1.0.1", "v1.0.0", 1)]
+    [InlineData("1.0.0", "1.0.1", -1)]
+    public void ReleaseComparisonUsesNormalizedVersions(string latest, string local, int expected)
+    {
+        Assert.Equal(expected, Math.Sign(PortableRelease.ParseVersion(latest).CompareTo(PortableRelease.ParseVersion(local))));
+    }
+
+    [Fact]
+    public void InvalidReleaseCannotMeanUpToDate()
+    {
+        Assert.ThrowsAny<Exception>(() => PortableRelease.ParseVersion("v1.0.1-preview"));
+        Assert.Equal("https://github.com/DC1024/FluentFlyout/releases/tag/v1.0.0", new PortableRelease("v1.0.0", "", "", default).Url);
+    }
+
     [Fact]
     public async Task DuplicateChecksShareRequestAndFailureCanBeRetried()
     {

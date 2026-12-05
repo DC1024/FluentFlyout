@@ -290,18 +290,9 @@ public partial class MainWindow : MicaWindow
         {
             LocalizationManager.ApplyLocalization();
 
-            string currentVersion;
-            try // update last known version. gets the version of the app, works only in release mode
-            {
-                var version = Package.Current.Id.Version;
-                currentVersion = $"v{version.Major}.{version.Minor}.{version.Build}";
-            }
-            catch
-            {
-                currentVersion = "debug";
-            }
-
-            if (string.IsNullOrWhiteSpace(SettingsManager.Current.LastViewedChangelogVersion))
+            string currentVersion = PortableRelease.CurrentVersion;
+            if (previousVersion == "debug") previousVersion = currentVersion;
+            if (string.IsNullOrWhiteSpace(SettingsManager.Current.LastViewedChangelogVersion) || SettingsManager.Current.LastViewedChangelogVersion == "debug")
             {
                 SettingsManager.Current.LastViewedChangelogVersion =
                     string.IsNullOrWhiteSpace(previousVersion) ? currentVersion : previousVersion;

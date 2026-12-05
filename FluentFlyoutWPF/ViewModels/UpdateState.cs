@@ -6,7 +6,7 @@ using FluentFlyoutWPF.Classes.Services;
 
 namespace FluentFlyoutWPF.ViewModels;
 
-public enum UpdateStatus { Unchecked, Checking, Current, Available, Failed }
+public enum UpdateStatus { Unchecked, Checking, Current, Available, Failed, NoRelease }
 
 public partial class UpdateState : ObservableObject
 {
@@ -43,7 +43,7 @@ public partial class UpdateState : ObservableObject
             }
             else
             {
-                Status = UpdateStatus.Failed;
+                Status = result.NoRelease ? UpdateStatus.NoRelease : UpdateStatus.Failed;
             }
             return result;
         }
