@@ -43,14 +43,12 @@ public static class UpdateCheckerService
         try
         {
             var response = await FluentFlyoutApiClient.GetStringAsync(ApiEndpoint);
-            var json = JsonDocument.Parse(response);
+            using var json = JsonDocument.Parse(response);
 
             result.NewestVersion = json.RootElement.GetProperty("version").GetString() ?? string.Empty;
             result.UpdateUrl = json.RootElement.GetProperty("url").GetString() ?? string.Empty;
+            result.IsUpdateAvailable = Version.Parse(result.NewestVersion.TrimStart('v')) > Version.Parse(currentVersion.TrimStart('v'));
             result.Success = true;
-
-            // Compare versions
-            result.IsUpdateAvailable = currentVersion != "debug" && IsNewerVersion(currentVersion, result.NewestVersion);
 
             Logger.Info($"Update check complete. Current: {currentVersion}, Newest: {result.NewestVersion}, Update available: {result.IsUpdateAvailable}");
         }
@@ -88,21 +86,6 @@ public static class UpdateCheckerService
         catch (Exception ex)
         {
             Logger.Error(ex, "Failed to open update URL");
-        }
-    }
-
-    private static bool IsNewerVersion(string currentVersion, string newestVersion)
-    {
-        try
-        {
-            var current = Version.Parse(currentVersion.TrimStart('v'));
-            var newest = Version.Parse(newestVersion.TrimStart('v'));
-            return newest > current;
-        }
-        catch (Exception ex)
-        {
-            Logger.Error(ex, $"Failed to compare versions: {currentVersion} vs {newestVersion}");
-            return false;
         }
     }
 }

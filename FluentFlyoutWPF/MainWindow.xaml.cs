@@ -347,20 +347,9 @@ public partial class MainWindow : MicaWindow
     {
         try
         {
-            var result = await UpdateCheckerService.CheckForUpdatesAsync(SettingsManager.Current.LastKnownVersion);
-
-            if (result.Success)
-            {
-                UpdateState.Current.IsUpdateAvailable = result.IsUpdateAvailable;
-                UpdateState.Current.NewestVersion = result.NewestVersion;
-                UpdateState.Current.UpdateUrl = result.UpdateUrl;
-                UpdateState.Current.LastUpdateCheck = result.CheckedAt;
-
-                if (result.IsUpdateAvailable)
-                {
-                    Notifications.ShowUpdateAvailableNotification(result.NewestVersion, result.UpdateUrl);
-                }
-            }
+            var result = await UpdateState.Current.CheckAsync(() => UpdateCheckerService.CheckForUpdatesAsync(SettingsManager.Current.LastKnownVersion));
+            if (result.Success && result.IsUpdateAvailable)
+                Notifications.ShowUpdateAvailableNotification(result.NewestVersion, result.UpdateUrl);
         }
         catch (Exception ex)
         {

@@ -162,6 +162,8 @@
     <system:String x:Key="AcrylicBlurOpacityTitle">亚克力模糊效果的不透明度</system:String>
     <system:String x:Key="AcrylicBlurOpacityDescription">调整亚克力窗口的透视效果（值越高越不透明，默认：175）</system:String>
     <system:String x:Key="UpdateAvailable">更新可用</system:String>
+    <system:String x:Key="CheckUpdatesIdle">检查更新</system:String>
+    <system:String x:Key="CheckUpdatesFailed">检查更新失败，点击重试。</system:String>
     <system:String x:Key="UpToDate">已是最新版本</system:String>
     <system:String x:Key="LastChecked">上次检查：{0}</system:String>
     <system:String x:Key="CheckingForUpdates">正在检查...</system:String>
