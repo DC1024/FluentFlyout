@@ -2,45 +2,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using CommunityToolkit.Mvvm.ComponentModel;
+using FluentFlyoutWPF.Classes.Services;
 
 namespace FluentFlyoutWPF.ViewModels;
 
-/// <summary>
-/// Runtime state for update checking (not persisted)
-/// </summary>
+public enum UpdateStatus { Unchecked, Checking, Current, Available, Failed, NoRelease }
+
 public partial class UpdateState : ObservableObject
 {
     public static UpdateState Current { get; } = new();
 
-    /// <summary>
-    /// Whether an update is available
-    /// </summary>
     [ObservableProperty]
-    public partial bool IsUpdateAvailable { get; set; }
+    public partial UpdateStatus Status { get; private set; }
 
-    /// <summary>
-    /// The newest version available from the API
-    /// </summary>
+    public string UpdateUrl { get; private set; } = string.Empty;
+
     [ObservableProperty]
-    public partial string NewestVersion { get; set; } = string.Empty;
+    public partial DateTime? LastUpdateCheck { get; private set; }
 
-    /// <summary>
-    /// The URL to download the update (if available)
-    /// </summary>
-    [ObservableProperty]
-    public partial string UpdateUrl { get; set; } = string.Empty;
+    // Both callers enter on the WPF dispatcher. Share the request across page navigation.
+    private Task<UpdateCheckerService.UpdateCheckResult>? pending;
 
-    /// <summary>
-    /// Timestamp of the last update check
-    /// </summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(LastCheckedText))]
-    public partial DateTime LastUpdateCheck { get; set; }
+    public Task<UpdateCheckerService.UpdateCheckResult> CheckAsync(Func<Task<UpdateCheckerService.UpdateCheckResult>> fetch)
+    {
+        if (pending is { IsCompleted: false }) return pending;
+        return pending = RefreshAsync(fetch);
+    }
 
-    /// <summary>
-    /// Formatted text for the last update check time
-    /// </summary>
-    public string LastCheckedText => LastUpdateCheck == default
-        ? string.Empty
-        : LastUpdateCheck.ToString("G");
+    private async Task<UpdateCheckerService.UpdateCheckResult> RefreshAsync(Func<Task<UpdateCheckerService.UpdateCheckResult>> fetch)
+    {
+        Status = UpdateStatus.Checking;
+        try
+        {
+            var result = await fetch();
+            if (result.Success)
+            {
+                UpdateUrl = result.UpdateUrl;
+                LastUpdateCheck = result.CheckedAt;
+                Status = result.IsUpdateAvailable ? UpdateStatus.Available : UpdateStatus.Current;
+            }
+            else
+            {
+                Status = result.NoRelease ? UpdateStatus.NoRelease : UpdateStatus.Failed;
+            }
+            return result;
+        }
+        catch
+        {
+            Status = UpdateStatus.Failed;
+            throw;
+        }
+    }
 }

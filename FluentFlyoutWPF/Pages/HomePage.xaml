@@ -36,19 +36,20 @@
             </ui:Button>
 
             <!--Update status indicator-->
-            <ui:Button Appearance="Transparent" Padding="8" BorderBrush="Transparent" Margin="0,0,16,16" Click="CheckForUpdates_Click">
+            <ui:Button Appearance="Transparent" Padding="8" BorderBrush="Transparent" Margin="0,0,16,16" DataContext="{x:Static viewModels:UpdateState.Current}" Click="CheckForUpdates_Click">
                 <StackPanel Orientation="Horizontal">
                     <ui:SymbolIcon x:Name="UpdateStatusIcon" FontSize="24" Margin="0,0,12,0">
                         <ui:SymbolIcon.Style>
                             <Style TargetType="ui:SymbolIcon">
-                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <Setter Property="Symbol" Value="ArrowSync24" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsUpdateAvailable, Source={x:Static viewModels:UpdateState.Current}}" Value="True">
+                                    <DataTrigger Binding="{Binding Status}" Value="Available">
                                         <Setter Property="Symbol" Value="ArrowDownload24" />
                                         <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                         <Setter Property="Filled" Value="False" />
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding IsUpdateAvailable, Source={x:Static viewModels:UpdateState.Current}}" Value="False">
+                                    <DataTrigger Binding="{Binding Status}" Value="Current">
                                         <Setter Property="Symbol" Value="CheckmarkCircle24" />
                                         <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
                                         <Setter Property="Filled" Value="True" />
@@ -61,9 +62,21 @@
                         <ui:TextBlock x:Name="UpdateStatusText" FontWeight="SemiBold">
                             <ui:TextBlock.Style>
                                 <Style TargetType="ui:TextBlock">
-                                    <Setter Property="Text" Value="{DynamicResource UpToDate}" />
+                                    <Setter Property="Text" Value="{DynamicResource CheckUpdatesIdle}" />
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsUpdateAvailable, Source={x:Static viewModels:UpdateState.Current}}" Value="True">
+                                        <DataTrigger Binding="{Binding Status}" Value="Checking">
+                                            <Setter Property="Text" Value="{DynamicResource CheckingForUpdates}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="NoRelease">
+                                            <Setter Property="Text" Value="{DynamicResource NoReleaseInfo}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="Failed">
+                                            <Setter Property="Text" Value="{DynamicResource CheckUpdatesFailed}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="Current">
+                                            <Setter Property="Text" Value="{DynamicResource UpToDate}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="Available">
                                             <Setter Property="Text" Value="{DynamicResource UpdateAvailable}" />
                                             <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                         </DataTrigger>
@@ -71,7 +84,7 @@
                                 </Style>
                             </ui:TextBlock.Style>
                         </ui:TextBlock>
-                        <ui:TextBlock x:Name="LastCheckedText" Opacity="0.5" FontSize="12" />
+                        <ui:TextBlock Text="{Binding LastUpdateCheck, StringFormat=G}" Opacity="0.5" FontSize="12" />
                     </StackPanel>
                 </StackPanel>
             </ui:Button>

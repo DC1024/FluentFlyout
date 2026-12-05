@@ -29,30 +29,24 @@ public partial class AppFilteringPage : Page
         mainWindow?.RefreshFilteredMedia();
     }
 
-    /// <summary>
-    /// Normalizes the specified application name by removing the ".exe" extension and matching it against known session names.
-    /// </summary>
-    /// <remarks>If the application name matches or is contained within any current media session name, the
-    /// method returns the matched session name. This is helpful to compare against known sources and different aliases they may have.</remarks>
-    /// <param name="app">The application name to normalize. This may include the ".exe" extension.</param>
-    /// <returns>A normalized application name that matches a known media source, else the default or default with extension stripped.</returns>
-    private static string NormalizeAppName(string app)
+    private static IEnumerable<string> SessionNames() =>
+        (Application.Current.MainWindow as MainWindow)?.mediaManager.CurrentMediaSessions.Values
+            .Select(session => MediaPlayerData.GetAndCacheMediaPlayerData(session.Id).Item1) ?? [];
+
+    internal static bool TryAddManualEntry(ICollection<string> entries, string input, IEnumerable<string> sessionNames)
     {
-        if (app.EndsWith(".exe", System.StringComparison.OrdinalIgnoreCase))
-        {
-            app = app[..^4];
-        }
+        var app = input.Trim();
+        if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app[..^4].TrimEnd();
+        if (app.Length == 0) return false;
 
-        var mainWindow = Application.Current.MainWindow as MainWindow;
-        if (mainWindow?.mediaManager == null) return app;
-
-        var match = mainWindow.mediaManager.CurrentMediaSessions.Values
-            .Select(s => MediaPlayerData.GetAndCacheMediaPlayerData(s.Id).Item1)
-            .FirstOrDefault(name => name.Equals(app, System.StringComparison.OrdinalIgnoreCase) ||
-                                    name.Contains(app, System.StringComparison.OrdinalIgnoreCase) ||
-                                    app.Contains(name, System.StringComparison.OrdinalIgnoreCase));
-
-        return match ?? app;
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var matches = sessionNames.Where(name => !string.IsNullOrWhiteSpace(name) &&
+            (name.Contains(app, StringComparison.OrdinalIgnoreCase) || app.Contains(name, StringComparison.OrdinalIgnoreCase)))
+            .Distinct(comparer).ToList();
+        var entry = matches.FirstOrDefault(name => comparer.Equals(name, app)) ?? (matches.Count == 1 ? matches[0] : app);
+        if (entries.Contains(entry, comparer)) return false;
+        entries.Add(entry);
+        return true;
     }
 
     /// <summary>
@@ -121,15 +115,7 @@ public partial class AppFilteringPage : Page
     /// <param name="e">The event data associated with the Click event.</param>
     private void AddAllowManual_Click(object sender, RoutedEventArgs e)
     {
-        var app = AllowTextBox.Text?.Trim();
-
-        if (string.IsNullOrEmpty(app)) return;
-
-        app = NormalizeAppName(app);
-
-        if (SettingsManager.Current.AllowedApps.Any(a => a.Equals(app, System.StringComparison.OrdinalIgnoreCase))) return;
-
-        SettingsManager.Current.AllowedApps.Add(app);
+        if (!TryAddManualEntry(SettingsManager.Current.AllowedApps, AllowTextBox.Text, SessionNames())) return;
         AllowTextBox.Text = string.Empty;
 
         SaveAndRefreshMedia();
@@ -177,15 +163,7 @@ public partial class AppFilteringPage : Page
     /// <param name="e">The event data associated with the click event.</param>
     private void AddBlockManual_Click(object sender, RoutedEventArgs e)
     {
-        var app = BlockTextBox.Text?.Trim();
-
-        if (string.IsNullOrEmpty(app)) return;
-
-        app = NormalizeAppName(app);
-
-        if (SettingsManager.Current.BlockedApps.Any(b => b.Equals(app, System.StringComparison.OrdinalIgnoreCase))) return;
-
-        SettingsManager.Current.BlockedApps.Add(app);
+        if (!TryAddManualEntry(SettingsManager.Current.BlockedApps, BlockTextBox.Text, SessionNames())) return;
         BlockTextBox.Text = string.Empty;
 
         SaveAndRefreshMedia();

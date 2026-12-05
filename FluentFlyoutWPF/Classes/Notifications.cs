@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using FluentFlyout.Classes.Settings;
+using FluentFlyoutWPF.Classes.Services;
+using FluentFlyoutWPF.Classes.Utils;
 using Microsoft.Toolkit.Uwp.Notifications;
 using NLog;
 using System.Runtime.InteropServices;
@@ -50,7 +52,7 @@ internal static class Notifications
 
     public static void OpenChangelogInBrowser()
     {
-        OpenUrlInBrowser("https://fluentflyout.com/changelog/");
+        OpenUrlInBrowser(StartupRegistration.IsPackaged ? "https://fluentflyout.com/changelog/" : PortableRelease.ReleasesUrl);
     }
 
     /// <summary>

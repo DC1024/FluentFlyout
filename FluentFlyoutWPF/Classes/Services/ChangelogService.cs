@@ -86,6 +86,13 @@ public static class ChangelogService
         string lastViewedVersion,
         CancellationToken cancellationToken = default)
     {
+        if (!FluentFlyoutWPF.Classes.Utils.StartupRegistration.IsPackaged)
+        {
+            var release = await PortableRelease.LatestAsync(cancellationToken) ?? throw new InvalidDataException("No published release.");
+            var notes = WebUtility.HtmlEncode(release.Notes).ReplaceLineEndings("<br>");
+            var entry = new ChangelogRelease(release.Tag, release.Title, release.Published.ToString("yyyy-MM-dd"), notes, IsNewerThan(release.Tag, lastViewedVersion));
+            return new ChangelogFeed([entry], PortableRelease.ReleasesUrl);
+        }
         using var response = await _client.GetAsync(ChangelogApiUrl, cancellationToken);
         response.EnsureSuccessStatusCode();
 

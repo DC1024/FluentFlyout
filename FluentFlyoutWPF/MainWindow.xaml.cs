@@ -60,10 +60,10 @@ public partial class MainWindow : MicaWindow
     private bool _mediaSessionSupportsSeekbar = false; // default off to handle initialization
     private bool _acrylicEnabled = false; // default off to handle initialization
 
-    static Mutex singleton = new Mutex(true, "FluentFlyout"); // to prevent multiple instances of the app
+    private readonly SingleInstanceActivation activation = new("FluentFlyout");
     private bool _volumeShortcutKeyDown;
     private NextUpWindow? nextUpWindow = null; // to prevent multiple instances of NextUpWindow
-    private string currentTitle = ""; // to prevent NextUpWindow from showing the same song
+    private (string Session, string Title, string Artist)? lastNextUpTrack;
 
     private readonly int _seekbarUpdateInterval = 300;
     private readonly Timer _positionTimer;
@@ -163,7 +163,7 @@ public partial class MainWindow : MicaWindow
         };
         _displayRefreshTimer.Tick += DisplayRefreshTimer_Tick;
 
-        if (!singleton.WaitOne(TimeSpan.Zero, true)) // if another instance is already running, close this one
+        if (!activation.IsPrimary) // if another instance is already running, close this one
         {
             // 只有「用户主动又启动了一次」才值得把设置窗口叫出来。
             //
@@ -171,28 +171,16 @@ public partial class MainWindow : MicaWindow
             // windows.startupTask 与 HKCU\...\Run 可能同时存在，两份都在登录时启动，
             // 后到的那份若照旧发信号，已有实例就会弹设置窗口——用户看到的就是
             // 「开机总是弹出来」。用户双击图标那种情况仍然保留原来的弹窗行为。
-            if (StartupOptions.IsMinimized)
+            try
             {
-                Logger.Info("Another instance is already running; autostart copy exits silently");
+                activation.SignalExistingInstance(StartupOptions.IsMinimized);
+                Logger.Info("Existing instance detected; minimized launch: {0}", StartupOptions.IsMinimized);
             }
-            else
+            catch (Exception ex)
             {
-                // Signal the existing instance to open settings
-                Task.Run(() =>
-                {
-                    try
-                    {
-                        using (EventWaitHandle settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "FluentFlyout_OpenSettings"))
-                        {
-                            settingsEvent.Set();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Error(ex, "Failed to signal existing instance");
-                    }
-                });
+                Logger.Error(ex, "Failed to signal existing instance");
             }
+            activation.Dispose();
 
             // NLog 的 file target 是 async 的，Environment.Exit 不保证把队列刷盘，
             // 而上面那行日志恰恰是排查「登录时到底起了几份」时唯一的证据。
@@ -202,25 +190,10 @@ public partial class MainWindow : MicaWindow
 
         Logger.Info("Starting FluentFlyout MainWindow");
 
-        // in the existing instance, listen for the signal to open settings
-        Task.Run(() =>
+        activation.Listen(() => Dispatcher.InvokeAsync(() =>
         {
-            try
-            {
-                using (EventWaitHandle settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "FluentFlyout_OpenSettings"))
-                {
-                    while (true)
-                    {
-                        settingsEvent.WaitOne();
-                        Application.Current.Dispatcher.Invoke(() => { SettingsWindow.ShowInstance(); });
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.Error(ex, "Settings event listener error");
-            }
-        });
+            if (!Dispatcher.HasShutdownStarted) SettingsWindow.ShowInstance();
+        }));
 
         try
         {
@@ -290,18 +263,9 @@ public partial class MainWindow : MicaWindow
         {
             LocalizationManager.ApplyLocalization();
 
-            string currentVersion;
-            try // update last known version. gets the version of the app, works only in release mode
-            {
-                var version = Package.Current.Id.Version;
-                currentVersion = $"v{version.Major}.{version.Minor}.{version.Build}";
-            }
-            catch
-            {
-                currentVersion = "debug";
-            }
-
-            if (string.IsNullOrWhiteSpace(SettingsManager.Current.LastViewedChangelogVersion))
+            string currentVersion = PortableRelease.CurrentVersion;
+            if (previousVersion == "debug") previousVersion = currentVersion;
+            if (string.IsNullOrWhiteSpace(SettingsManager.Current.LastViewedChangelogVersion) || SettingsManager.Current.LastViewedChangelogVersion == "debug")
             {
                 SettingsManager.Current.LastViewedChangelogVersion =
                     string.IsNullOrWhiteSpace(previousVersion) ? currentVersion : previousVersion;
@@ -347,20 +311,9 @@ public partial class MainWindow : MicaWindow
     {
         try
         {
-            var result = await UpdateCheckerService.CheckForUpdatesAsync(SettingsManager.Current.LastKnownVersion);
-
-            if (result.Success)
-            {
-                UpdateState.Current.IsUpdateAvailable = result.IsUpdateAvailable;
-                UpdateState.Current.NewestVersion = result.NewestVersion;
-                UpdateState.Current.UpdateUrl = result.UpdateUrl;
-                UpdateState.Current.LastUpdateCheck = result.CheckedAt;
-
-                if (result.IsUpdateAvailable)
-                {
-                    Notifications.ShowUpdateAvailableNotification(result.NewestVersion, result.UpdateUrl);
-                }
-            }
+            var result = await UpdateState.Current.CheckAsync(() => UpdateCheckerService.CheckForUpdatesAsync(SettingsManager.Current.LastKnownVersion));
+            if (result.Success && result.IsUpdateAvailable)
+                Notifications.ShowUpdateAvailableNotification(result.NewestVersion, result.UpdateUrl);
         }
         catch (Exception ex)
         {
@@ -909,7 +862,17 @@ public partial class MainWindow : MicaWindow
     }
 
     // for determining whether MediaPropertyChanged has no changes
-    private string previousMediaProperty = "";
+    private ((string Session, string Title, string Artist) Track, GlobalSystemMediaTransportControlsSessionPlaybackStatus Status)? previousMediaProperty;
+
+    internal enum NextUpAction { None, Show, UpdateCover, Close }
+
+    internal static NextUpAction DecideNextUp(bool playing, bool flyoutVisible, bool windowOpen, bool sameTrack, bool hasTitle)
+    {
+        if (!playing || flyoutVisible || !hasTitle) return windowOpen ? NextUpAction.Close : NextUpAction.None;
+        if (!sameTrack) return NextUpAction.Show;
+        return windowOpen ? NextUpAction.UpdateCover : NextUpAction.None;
+    }
+
     private int previousMediaPropertyThumbnail = 0;
     private void MediaManager_OnAnyMediaPropertyChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionMediaProperties mediaProperties)
     {
@@ -933,15 +896,11 @@ public partial class MainWindow : MicaWindow
 
         var playbackInfo = currentActiveSession.ControlSession.GetPlaybackInfo();
 
-        string check = songInfo.Title + songInfo.Artist + playbackInfo.PlaybackStatus;
+        var track = (currentActiveSession.Id, songInfo.Title, songInfo.Artist);
+        var check = (track, playbackInfo.PlaybackStatus);
         int checkThumbnail = BitmapHelper.GetStableThumbnailHash(songInfo.Thumbnail);
-        bool onlyThumbnailChanged = false;
-        if (previousMediaProperty == check)
-        {
-            onlyThumbnailChanged = true;
-            if (previousMediaPropertyThumbnail == checkThumbnail)
-                return; // prevent multiple calls for the same song info
-        }
+        if (previousMediaProperty == check && previousMediaPropertyThumbnail == checkThumbnail)
+            return;
 
         previousMediaProperty = check;
         previousMediaPropertyThumbnail = checkThumbnail;
@@ -956,42 +915,29 @@ public partial class MainWindow : MicaWindow
 
         if (SettingsManager.Current.NextUpEnabled && !FullscreenDetector.IsFullscreenApplicationRunning()) // show NextUpWindow if enabled in settings
         {
-            void createNewNextUpWindow()
+            Dispatcher.Invoke(() =>
             {
-                Dispatcher.Invoke(() =>
-                {
-                    if (nextUpWindow == null && playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) // double-check within the Dispatcher to prevent race conditions
-                    {
-                        nextUpWindow = new NextUpWindow(songInfo.Title, songInfo.Artist, thumbnail);
-                        currentTitle = songInfo.Title;
-                        nextUpWindow.Closed += (s, e) => nextUpWindow = null; // set nextUpWindow to null when closed
-                    }
-                });
-            }
-
-            if (nextUpWindow == null && IsVisible == false && songInfo.Thumbnail != null && currentTitle != songInfo.Title)
-            {
-                createNewNextUpWindow();
-            }
-            else if (nextUpWindow != null && !onlyThumbnailChanged)
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    if (nextUpWindow != null)
-                    {
-                        WindowHelper.SetVisibility(nextUpWindow, false); // prevents rare flickering during rapid closing
-                        nextUpWindow.Close(); // must be cleared by the Closed event
-                    }
-                });
-                createNewNextUpWindow();
-            }
-            else if (nextUpWindow != null && songInfo.Thumbnail != null)
-            {
-                Dispatcher.Invoke(() =>
+                var action = DecideNextUp(playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                    IsVisible, nextUpWindow != null, lastNextUpTrack == track, !string.IsNullOrWhiteSpace(songInfo.Title));
+                if (action == NextUpAction.UpdateCover)
                 {
                     nextUpWindow?.UpdateThumbnail(thumbnail);
-                });
-            }
+                    return;
+                }
+                if (action == NextUpAction.None) return;
+                if (nextUpWindow != null)
+                {
+                    WindowHelper.SetVisibility(nextUpWindow, false);
+                    nextUpWindow.Close();
+                }
+                if (action == NextUpAction.Show)
+                {
+                    var window = new NextUpWindow(songInfo.Title, songInfo.Artist, thumbnail);
+                    nextUpWindow = window;
+                    lastNextUpTrack = track;
+                    window.Closed += (_, _) => { if (nextUpWindow == window) nextUpWindow = null; };
+                }
+            });
         }
 
         if (IsVisible)
@@ -1733,8 +1679,7 @@ public partial class MainWindow : MicaWindow
             // restore native volume OSD
             VolumeMixerWindow.ShowVolumeOsd();
 
-            // dispose mutex
-            singleton?.Dispose();
+            activation.Dispose();
 
             // flush and close NLog
             NLog.LogManager.Shutdown();

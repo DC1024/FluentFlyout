@@ -55,9 +55,10 @@ public partial class NextUpWindow : MicaWindow
         async void wait()
         {
             await Task.Delay(SettingsManager.Current.NextUpDuration);
+            if (!IsLoaded) return;
             mainWindow.CloseAnimation(this);
             await Task.Delay(MainWindow.getDuration());
-            Close();
+            if (IsLoaded) Close();
         }
 
         wait();
