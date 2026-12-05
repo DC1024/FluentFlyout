@@ -1070,7 +1070,7 @@ public partial class UserSettings : ObservableObject
         {
             await Task.Delay(500, newCts.Token);
 
-            if (ReferenceEquals(_saveSettingsCts, newCts))
+            if (ReferenceEquals(_saveSettingsCts, newCts) && ReferenceEquals(this, SettingsManager.Current))
             {
                 SettingsManager.SaveSettings();
             }

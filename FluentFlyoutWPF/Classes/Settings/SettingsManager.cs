@@ -69,22 +69,15 @@ public class SettingsManager
     /// Restores the settings `SettingsManager.Current` from the settings file.
     /// </summary>
     /// <returns>The restored settings.</returns>
-    public static UserSettings RestoreSettings(string? filePath = null)
+    public static UserSettings RestoreSettings()
     {
-        bool isImport = filePath != null;
-        filePath ??= SettingsFilePath;
+        string filePath = SettingsFilePath;
         string backupPath = filePath + ".bak";
 
         try
         {
             if (DeserializeSettings(filePath, out var loadedSettings) && loadedSettings != null)
             {
-                if (isImport && _current != null)
-                {
-                    loadedSettings.Uuid = _current.Uuid;
-                    loadedSettings.IsStoreVersion = _current.IsStoreVersion;
-                }
-
                 _current = loadedSettings;
                 _current.CompleteInitialization();
 
@@ -124,6 +117,28 @@ public class SettingsManager
         _current.CompleteInitialization();
         return _current;
     }
+
+    public static async Task ImportSettingsAsync(string sourcePath, string destinationPath)
+    {
+        if (!DeserializeSettings(sourcePath, out var candidate) || candidate == null)
+            throw new InvalidDataException("The selected settings file could not be read.");
+
+        await SettingsFileLock.WaitAsync();
+        try
+        {
+            candidate.Uuid = Current.Uuid;
+            candidate.IsStoreVersion = Current.IsStoreVersion;
+            await WriteSettingsAsync(candidate, destinationPath, isExport: false);
+            candidate.CompleteInitialization();
+            Current = candidate;
+        }
+        finally
+        {
+            SettingsFileLock.Release();
+        }
+    }
+
+    public static Task ImportSettingsAsync(string sourcePath) => ImportSettingsAsync(sourcePath, SettingsFilePath);
 
     /// <summary>
     /// Saves the app settings to the settings file.

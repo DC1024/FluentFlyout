@@ -146,8 +146,8 @@ public partial class SystemPage : Page
             {
                 try
                 {
-                    SettingsManager.RestoreSettings(openFileDialog.FileName);
-                    SettingsManager.SaveSettings();
+                    IsEnabled = false;
+                    await SettingsManager.ImportSettingsAsync(openFileDialog.FileName);
 
                     Wpf.Ui.Controls.MessageBox messageBox = new()
                     {
@@ -156,11 +156,7 @@ public partial class SystemPage : Page
                         CloseButtonText = "OK",
                     };
 
-                    _ = messageBox.ShowDialogAsync();
-
-                    // Restart the application
-                    Application.Current.Shutdown();
-                    System.Diagnostics.Process.Start(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName);
+                    await messageBox.ShowDialogAsync();
                 }
                 catch (Exception ex)
                 {
@@ -173,7 +169,24 @@ public partial class SystemPage : Page
                         CloseButtonText = "OK",
                     };
 
-                    _ = messageBox.ShowDialogAsync();
+                    await messageBox.ShowDialogAsync();
+                    return;
+                }
+                finally
+                {
+                    IsEnabled = true;
+                }
+
+                try
+                {
+                    var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable path");
+                    Process.Start(executable, $"--restart-after {Environment.ProcessId}");
+                    Application.Current.Shutdown();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error(ex, "Settings imported; restart failed");
+                    await new MessageBox { Content = Application.Current.FindResource("ImportRestartRequired"), CloseButtonText = "OK" }.ShowDialogAsync();
                 }
             }
         }
