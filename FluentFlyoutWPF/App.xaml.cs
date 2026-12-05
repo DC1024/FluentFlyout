@@ -18,6 +18,20 @@ public partial class App : Application
 {
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is ["--restart-after", var parent] && int.TryParse(parent, out int pid) && pid > 0 && pid != Environment.ProcessId)
+        {
+            try
+            {
+                using var previous = System.Diagnostics.Process.GetProcessById(pid);
+                if (!previous.WaitForExit(10000))
+                {
+                    Shutdown();
+                    return;
+                }
+            }
+            catch (ArgumentException) { /* Previous instance already exited. */ }
+        }
+
         // log unhandled exceptions before crashing
         AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
         {

@@ -42,6 +42,64 @@ public class UserSettingsMigrationTests
         </UserSettings>
         """;
 
+    [Fact]
+    public async Task LockedExportPreservesFileAndCanBeRetried()
+    {
+        using var directory = new TemporarySettingsDirectory();
+        string path = Path.Combine(directory.Path, "export.xml");
+        File.WriteAllText(path, "previous export");
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => FluentFlyout.Classes.Settings.SettingsManager.SaveSettingsAsync(path));
+        }
+        Assert.Equal("previous export", File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(directory.Path, "*.tmp"));
+        await FluentFlyout.Classes.Settings.SettingsManager.SaveSettingsAsync(path);
+        Assert.Equal("previous export", File.ReadAllText(path + ".bak"));
+        Assert.DoesNotContain("<Uuid>", File.ReadAllText(path));
+        Assert.NotNull(Deserialize(File.ReadAllText(path)));
+    }
+
+    [Fact]
+    public async Task ImportKeepsCurrentOnFailureAndPreservesIdentityOnRetry()
+    {
+        using var directory = new TemporarySettingsDirectory();
+        string input = Path.Combine(directory.Path, "input.xml");
+        string target = Path.Combine(directory.Path, "settings.xml");
+        var original = FluentFlyout.Classes.Settings.SettingsManager.Current;
+        try
+        {
+            File.WriteAllText(input, "<broken");
+            File.WriteAllText(input + ".bak", LegacySettingsXml);
+            File.WriteAllText(target, "previous settings");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => FluentFlyout.Classes.Settings.SettingsManager.ImportSettingsAsync(input, target));
+            Assert.Same(original, FluentFlyout.Classes.Settings.SettingsManager.Current);
+            Assert.Equal("previous settings", File.ReadAllText(target));
+            File.WriteAllText(input, LegacySettingsXml);
+            using (File.Open(target, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Assert.ThrowsAnyAsync<IOException>(() => FluentFlyout.Classes.Settings.SettingsManager.ImportSettingsAsync(input, target));
+            }
+            Assert.Same(original, FluentFlyout.Classes.Settings.SettingsManager.Current);
+            await FluentFlyout.Classes.Settings.SettingsManager.ImportSettingsAsync(input, target);
+            var restored = Deserialize(File.ReadAllText(target));
+            Assert.Equal(original.Uuid, restored.Uuid);
+            Assert.Equal(original.IsStoreVersion, restored.IsStoreVersion);
+            Assert.Equal(12, restored.TaskbarWidgetManualPadding);
+            Assert.Equal("previous settings", File.ReadAllText(target + ".bak"));
+        }
+        finally
+        {
+            FluentFlyout.Classes.Settings.SettingsManager.Current = original;
+        }
+    }
+
+    private sealed class TemporarySettingsDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("FluentFlyout-Settings-").FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
+
     private static UserSettings Deserialize(string xml)
     {
         using var reader = new StringReader(xml);
