@@ -13,7 +13,7 @@ namespace FluentFlyout.Classes.Settings;
 public class SettingsManager
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
-    private static readonly Lock SettingsFileLock = new();
+    private static readonly SemaphoreSlim SettingsFileLock = new(1, 1);
 
     private static string SettingsFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -128,116 +128,64 @@ public class SettingsManager
     /// <summary>
     /// Saves the app settings to the settings file.
     /// </summary>
-    public static void SaveSettings(string? filePath = null)
+    public static async void SaveSettings()
     {
-        bool isExport = filePath != null;
-        filePath ??= SettingsFilePath;
-        string tempPath = filePath + ".tmp";
-        string backupPath = filePath + ".bak";
-
         try
         {
-            lock (SettingsFileLock)
-            {
-                string? directory = Path.GetDirectoryName(filePath);
-                if (directory != null && !Directory.Exists(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
-
-                _current ??= new UserSettings();
-
-                using (var writer = new StreamWriter(tempPath, false))
-                {
-                    XmlSerializer xmlSerializer;
-                    if (isExport)
-                    {
-                        xmlSerializer = GetExportSerializer();
-                    }
-                    else
-                    {
-                        xmlSerializer = new XmlSerializer(typeof(UserSettings));
-                    }
-                    xmlSerializer.Serialize(writer, _current);
-                }
-
-                if (File.Exists(filePath))
-                    _ = Task.Run(async () =>
-                    {
-                        // Run asynchronously to avoid blocking the UI thread
-                        try
-                        {
-                            await TryReplaceSettingsFileAsync(filePath, tempPath, backupPath);
-                            Logger.Info("Settings successfully saved to {0}", filePath);
-                        }
-                        catch (Exception ex)
-                        {
-                            Logger.Error(ex, "Error replacing settings file");
-                        }
-                        finally
-                        {
-                            TryDeleteFileIfExists(tempPath);
-                        }
-                    });
-                else
-                {
-                    try
-                    {
-                        File.Move(tempPath, filePath, true);
-                        Logger.Info("Settings successfully saved to {0}", filePath);
-                    }
-                    finally
-                    {
-                        TryDeleteFileIfExists(tempPath);
-                    }
-                }
-            }
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            // if the app doesn't have permission to write to the settings file
-            Logger.Error(ex, "No permission to write in settings file");
+            await SaveSettingsAsync();
         }
         catch (Exception ex)
         {
-            // if the settings file cannot be saved
             Logger.Error(ex, "Error saving settings");
         }
     }
 
-    private async static Task TryReplaceSettingsFileAsync(string filePath, string tempPath, string backupPath)
+    public static async Task SaveSettingsAsync(string? exportPath = null)
     {
-        Logger.Debug("Initializing replacing settings file at {0}", filePath);
-        int maxAttempts = 5;
-        // The following steps try to avoid issues with file locks and permissions on some systems.
-        for (int attempts = 1; attempts <= maxAttempts; attempts++)
+        await SettingsFileLock.WaitAsync();
+        try
         {
-            try
-            {
-                File.Replace(tempPath, filePath, backupPath, ignoreMetadataErrors: true);
-                break;
-            }
-            catch (IOException ex) when (attempts < maxAttempts)
-            {
-                // if the file is locked, wait and retry
-                Logger.Warn(ex, "Settings file is locked, retrying...");
-                Thread.Sleep(75);
-            }
-            catch (IOException ex)
-            {
-                Logger.Warn(ex, "File.Replace failed after retries, manually replacing...");
-                ManualReplace(filePath, tempPath, backupPath);
-                return;
-            }
+            await WriteSettingsAsync(Current, exportPath ?? SettingsFilePath, exportPath != null);
+        }
+        finally
+        {
+            SettingsFileLock.Release();
         }
     }
 
-    private static void ManualReplace(string filePath, string tempPath, string backupPath)
+    private static async Task WriteSettingsAsync(UserSettings settings, string filePath, bool isExport)
     {
-        TryDeleteFileIfExists(backupPath);
-        File.Copy(filePath, backupPath);
-        TryDeleteFileIfExists(filePath);
-        File.Move(tempPath, filePath);
+        filePath = Path.GetFullPath(filePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+        string tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var writer = new StreamWriter(tempPath))
+            {
+                var serializer = isExport ? GetExportSerializer() : new XmlSerializer(typeof(UserSettings));
+                serializer.Serialize(writer, settings);
+            }
+
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(filePath))
+                        File.Replace(tempPath, filePath, filePath + ".bak", ignoreMetadataErrors: true);
+                    else
+                        File.Move(tempPath, filePath);
+                    return;
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    await Task.Delay(75);
+                }
+            }
+        }
+        finally
+        {
+            TryDeleteFileIfExists(tempPath);
+        }
     }
 
     private static void TryDeleteFileIfExists(string path)

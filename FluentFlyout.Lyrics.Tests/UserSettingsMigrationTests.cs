@@ -42,6 +42,30 @@ public class UserSettingsMigrationTests
         </UserSettings>
         """;
 
+    [Fact]
+    public async Task LockedExportPreservesFileAndCanBeRetried()
+    {
+        using var directory = new TemporarySettingsDirectory();
+        string path = Path.Combine(directory.Path, "export.xml");
+        File.WriteAllText(path, "previous export");
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => FluentFlyout.Classes.Settings.SettingsManager.SaveSettingsAsync(path));
+        }
+        Assert.Equal("previous export", File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(directory.Path, "*.tmp"));
+        await FluentFlyout.Classes.Settings.SettingsManager.SaveSettingsAsync(path);
+        Assert.Equal("previous export", File.ReadAllText(path + ".bak"));
+        Assert.DoesNotContain("<Uuid>", File.ReadAllText(path));
+        Assert.NotNull(Deserialize(File.ReadAllText(path)));
+    }
+
+    private sealed class TemporarySettingsDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("FluentFlyout-Settings-").FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
+
     private static UserSettings Deserialize(string xml)
     {
         using var reader = new StringReader(xml);

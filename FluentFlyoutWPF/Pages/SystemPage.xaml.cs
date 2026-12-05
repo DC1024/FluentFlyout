@@ -95,7 +95,7 @@ public partial class SystemPage : Page
         {
             try
             {
-                SettingsManager.SaveSettings(saveFileDialog.FileName);
+                await SettingsManager.SaveSettingsAsync(saveFileDialog.FileName);
 
                 Wpf.Ui.Controls.MessageBox messageBox = new()
                 {
