@@ -106,7 +106,7 @@ internal static class BitmapHelper
         get => _currentDominantColors ??= [];
     }
 
-    public static int GetStableThumbnailHash(IRandomAccessStreamReference thumbnail)
+    public static int GetStableThumbnailHash(IRandomAccessStreamReference? thumbnail)
     {
         if (thumbnail == null)
             return 0;
@@ -126,13 +126,14 @@ internal static class BitmapHelper
     }
 
     internal static BitmapImage? GetThumbnail(IRandomAccessStreamReference? thumbnail, int maxThumbnailSize = _maxThumbnailSize)
+        => GetThumbnailWithHash(thumbnail, GetStableThumbnailHash(thumbnail), maxThumbnailSize);
+
+    // The media event has already hashed this exact stream for change detection.
+    internal static BitmapImage? GetThumbnailWithHash(IRandomAccessStreamReference? thumbnail, int precomputedHash,
+        int maxThumbnailSize = _maxThumbnailSize)
     {
-        if (thumbnail == null)
-            return null;
-
-        int hashCode = GetStableThumbnailHash(thumbnail);
-
-        if (hashCode == 0)
+        int hashCode = precomputedHash;
+        if (thumbnail == null || hashCode == 0)
             return null;
 
         if (_thumbnailCache.TryGetValue(hashCode, out var cachedImage) && cachedImage != null)

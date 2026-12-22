@@ -24,6 +24,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Windows.ApplicationModel;
 using Windows.Media.Control;
@@ -840,9 +841,9 @@ public partial class MainWindow : MicaWindow
             var tbPlayback = TryGetPlaybackInfo(focusedSession.ControlSession);
 
             taskbarWindow?.UpdateUi(tbSongInfo.Title, tbSongInfo.Artist, tbThumbnail, tbPlayback?.PlaybackStatus, tbPlayback?.Controls, mediaPlayerIcon);
+            if (IsVisible) UpdateUI(focusedSession, (tbSongInfo, tbThumbnail));
         }
-
-        if (IsVisible)
+        else if (IsVisible)
         {
             UpdateUI(focusedSession);
         }
@@ -894,14 +895,15 @@ public partial class MainWindow : MicaWindow
 
         var track = (currentActiveSession.Id, songInfo.Title, songInfo.Artist);
         var check = (track, playbackInfo.PlaybackStatus);
-        int checkThumbnail = BitmapHelper.GetStableThumbnailHash(songInfo.Thumbnail);
+        var artwork = songInfo.Thumbnail;
+        int checkThumbnail = BitmapHelper.GetStableThumbnailHash(artwork);
         if (previousMediaProperty == check && previousMediaPropertyThumbnail == checkThumbnail)
             return;
 
         previousMediaProperty = check;
         previousMediaPropertyThumbnail = checkThumbnail;
 
-        var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+        var thumbnail = BitmapHelper.GetThumbnailWithHash(artwork, checkThumbnail);
         var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(currentActiveSession.Id).Item2;
         BitmapHelper.GetDominantColors(1);
 
@@ -936,7 +938,11 @@ public partial class MainWindow : MicaWindow
             });
         }
 
-        if (IsVisible) UpdateUI(GetActiveMediaSession());
+        if (IsVisible)
+        {
+            var active = GetActiveMediaSession();
+            UpdateUI(active, ReferenceEquals(active, currentActiveSession) ? (songInfo, thumbnail) : null);
+        }
     }
 
     private void MediaManager_OnAnySessionClosed(MediaSession mediaSession)
@@ -1156,7 +1162,8 @@ public partial class MainWindow : MicaWindow
         ControlClose.Visibility = SettingsManager.Current.MediaFlyoutAlwaysDisplay && SettingsManager.Current.CompactLayout ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void UpdateUI(MediaSession? mediaSession)
+    private void UpdateUI(MediaSession? mediaSession,
+        (GlobalSystemMediaTransportControlsSessionMediaProperties Song, BitmapImage? Cover)? media = null)
     {
         if (_layout != SettingsManager.Current.CompactLayout ||
             _shuffleEnabled != SettingsManager.Current.ShuffleEnabled ||
@@ -1288,7 +1295,7 @@ public partial class MainWindow : MicaWindow
 
             if (!ReferenceEquals(_displayedTarget?.Session, controlSession))
                 SetSeekTarget(null);
-            var songInfo = TryGetMediaProperties(controlSession);
+            var songInfo = media?.Song ?? TryGetMediaProperties(controlSession);
             if (songInfo == null)
                 return;
 
@@ -1297,7 +1304,7 @@ public partial class MainWindow : MicaWindow
                 SetSeekTarget(GetSeekTarget(controlSession, songInfo));
                 SongTitle.Text = songInfo.Title;
                 SongArtist.Text = songInfo.Artist;
-                var image = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
+                var image = media.HasValue ? media.Value.Cover : BitmapHelper.GetThumbnail(songInfo.Thumbnail);
                 _songCover.Source = image;
 
                 // set tooltip
