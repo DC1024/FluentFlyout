@@ -1,0 +1,44 @@
+using FluentFlyoutWPF.Classes.Services;
+using Xunit;
+
+namespace FluentFlyout.Lyrics.Tests;
+
+public sealed class SeekbarTimelineTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void PlaybackAdvancesAcrossTimeZonesAndPausingStopsExtrapolation()
+    {
+        var sample = new SeekbarTimeline(TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(4),
+            TimeSpan.FromMinutes(4), Now.ToOffset(TimeSpan.FromHours(8)), true);
+        Assert.Equal(TimeSpan.FromSeconds(22), sample.PositionAt(Now.AddSeconds(2)));
+        Assert.Equal(TimeSpan.FromSeconds(20), (sample with { Playing = false }).PositionAt(Now.AddMinutes(1)));
+        var resumed = sample with { LastUpdated = Now.AddMinutes(1) };
+        Assert.Equal(TimeSpan.FromSeconds(21), resumed.PositionAt(Now.AddSeconds(61)));
+    }
+
+    [Theory]
+    [InlineData(-2, 0, 0)]
+    [InlineData(25, 1, 26)]
+    [InlineData(59, 5, 60)]
+    [InlineData(120, 2, 60)]
+    [InlineData(4, -1, 4)]
+    [InlineData(4, 3600, 4)]
+    public void BoundsPositionAndIgnoresInvalidClockSamples(int raw, int age, int expected)
+    {
+        var sample = new SeekbarTimeline(TimeSpan.FromSeconds(raw), TimeSpan.FromSeconds(90),
+            TimeSpan.FromSeconds(60), Now.AddSeconds(-age), true);
+        Assert.Equal(TimeSpan.FromSeconds(expected), sample.PositionAt(Now));
+    }
+
+    [Fact]
+    public void MissingDurationUsesSeekLimitAndInvalidTimestampDoesNotJumpToEnd()
+    {
+        var sample = new SeekbarTimeline(TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(13),
+            TimeSpan.Zero, DateTimeOffset.FromFileTime(0), true);
+        Assert.Equal(sample.Position, sample.PositionAt(Now));
+        Assert.Equal(sample.Maximum, (sample with { LastUpdated = Now.AddSeconds(-2) }).PositionAt(Now));
+        Assert.False((sample with { Maximum = TimeSpan.Zero }).CanSeek);
+    }
+}

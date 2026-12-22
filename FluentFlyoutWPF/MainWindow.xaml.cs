@@ -65,13 +65,9 @@ public partial class MainWindow : MicaWindow
     private NextUpWindow? nextUpWindow = null; // to prevent multiple instances of NextUpWindow
     private (string Session, string Title, string Artist)? lastNextUpTrack;
 
-    private readonly int _seekbarUpdateInterval = 300;
-    private readonly Timer _positionTimer;
-    private bool _isActive;
     private bool _isHiding = true;
 
     private LockWindow? lockWindow;
-    private DateTime _lastSelfUpdateTimestamp = DateTime.MinValue;
 
     internal TaskbarWindow? taskbarWindow;
 
@@ -155,10 +151,8 @@ public partial class MainWindow : MicaWindow
         InitializeComponent();
         Seekbar.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(Seekbar_OnPreviewMouseLeftButtonDown), true);
         Seekbar.AddHandler(PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler(Seekbar_OnPreviewMouseLeftButtonUp), true);
-        Seekbar.IsVisibleChanged += (_, _) =>
-        {
-            if (!Seekbar.IsVisible) CancelSeek();
-        };
+        Seekbar.IsVisibleChanged += Seekbar_OnIsVisibleChanged;
+        _positionTimer.Tick += SeekbarUpdateUi;
         _songCover = new FantCover(SongImageBorder, SongImage);
         WindowHelper.SetTopmost(this); // more prevention of fullscreen apps minimizing
 
@@ -249,12 +243,6 @@ public partial class MainWindow : MicaWindow
         WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
         WM_SHELLHOOK = RegisterWindowMessage("SHELLHOOK");
         RegisterShellHookWindow(new WindowInteropHelper(this).Handle);
-
-        _positionTimer = new Timer(SeekbarUpdateUi, null, Timeout.Infinite, Timeout.Infinite);
-        if (_seekBarEnabled && GetActiveMediaSession() is { } session)
-        {
-            UpdateSeekbarCurrentDuration(session.ControlSession.GetTimelineProperties().Position);
-        }
 
         string previousVersion = SettingsManager.Current.LastKnownVersion;
 
@@ -427,22 +415,8 @@ public partial class MainWindow : MicaWindow
     {
         UpdateTaskbar();
 
-        if (IsVisible)
-        {
-            var activeSession = GetActiveMediaSession();
-
-            // UpdateUI handles a null value internally so we haven't checked for null here.
-            UpdateUI(activeSession!);
-
-            if (activeSession != null)
-            {
-                HandlePlayBackState(activeSession.ControlSession.GetPlaybackInfo()?.PlaybackStatus);
-            }
-            else
-            {
-                HandlePlayBackState(GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
-            }
-        }
+        if (IsVisible) UpdateUI(GetActiveMediaSession());
+        else SetSeekTarget(null);
     }
 
     public async Task<bool> TrySkipPreviousAsync()
@@ -483,15 +457,15 @@ public partial class MainWindow : MicaWindow
         return false;
     }
 
-    private static GlobalSystemMediaTransportControlsSessionMediaProperties? TryGetMediaProperties(GlobalSystemMediaTransportControlsSession controlSession)
+    private static GlobalSystemMediaTransportControlsSessionMediaProperties? TryGetMediaProperties(GlobalSystemMediaTransportControlsSession? controlSession)
     {
         try
         {
-            return controlSession.TryGetMediaPropertiesAsync().GetAwaiter().GetResult();
+            return controlSession?.TryGetMediaPropertiesAsync().GetAwaiter().GetResult();
         }
-        catch (COMException ex)
+        catch (Exception ex) when (PlayerUnavailable(ex))
         {
-            Logger.Error(ex, "Failed to retrieve data from the player");
+            Logger.Debug(ex, "Failed to retrieve data from the player");
             return null;
         }
     }
@@ -786,7 +760,8 @@ public partial class MainWindow : MicaWindow
         if (songInfo == null)
             return;
 
-        var playbackInfo = activeSession.ControlSession.GetPlaybackInfo();
+        var playbackInfo = TryGetPlaybackInfo(activeSession.ControlSession);
+        if (playbackInfo is null) return;
         var thumbnail = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
         var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(activeSession.Id).Item2;
         BitmapHelper.GetDominantColors(1);
@@ -827,7 +802,7 @@ public partial class MainWindow : MicaWindow
     {
         if (
             SettingsManager.Current.PauseOtherSessionsEnabled
-            && mediaSession.ControlSession.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+            && TryGetPlaybackInfo(mediaSession.ControlSession)?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
             )
         {
             PauseOtherSessions(mediaSession);
@@ -836,8 +811,15 @@ public partial class MainWindow : MicaWindow
 
     private void CurrentSession_OnPlaybackStateChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionPlaybackInfo? playbackInfo = null)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.InvokeAsync(() => CurrentSession_OnPlaybackStateChanged(mediaSession, playbackInfo));
+            return;
+        }
+        if (_isCleaningUp) return;
+
 #if DEBUG
-        Logger.Debug("Playback state changed: " + mediaSession.Id + " " + mediaSession.ControlSession.GetPlaybackInfo().PlaybackStatus);
+        Logger.Debug("Playback state changed: " + mediaSession.Id + " " + TryGetPlaybackInfo(mediaSession.ControlSession)?.PlaybackStatus);
 #endif     
         pauseOtherMediaSessionsIfNeeded(mediaSession);
 
@@ -845,6 +827,7 @@ public partial class MainWindow : MicaWindow
         if (focusedSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
+            if (IsVisible) SetSeekTarget(null);
             return;
         }
 
@@ -854,7 +837,7 @@ public partial class MainWindow : MicaWindow
             var tbThumbnail = BitmapHelper.GetThumbnail(tbSongInfo.Thumbnail);
             var mediaPlayerIcon = MediaPlayerData.GetAndCacheMediaPlayerData(focusedSession.Id).Item2;
             BitmapHelper.GetDominantColors(1);
-            var tbPlayback = focusedSession.ControlSession.GetPlaybackInfo();
+            var tbPlayback = TryGetPlaybackInfo(focusedSession.ControlSession);
 
             taskbarWindow?.UpdateUi(tbSongInfo.Title, tbSongInfo.Artist, tbThumbnail, tbPlayback?.PlaybackStatus, tbPlayback?.Controls, mediaPlayerIcon);
         }
@@ -862,7 +845,6 @@ public partial class MainWindow : MicaWindow
         if (IsVisible)
         {
             UpdateUI(focusedSession);
-            HandlePlayBackState(playbackInfo?.PlaybackStatus);
         }
     }
 
@@ -881,17 +863,25 @@ public partial class MainWindow : MicaWindow
     private int previousMediaPropertyThumbnail = 0;
     private void MediaManager_OnAnyMediaPropertyChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionMediaProperties mediaProperties)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.InvokeAsync(() => MediaManager_OnAnyMediaPropertyChanged(mediaSession, mediaProperties));
+            return;
+        }
+        if (_isCleaningUp) return;
+
         // sometimes mediaSession.ControlSession can be null
         if (mediaSession.ControlSession == null)
             return;
 
 #if DEBUG
-        Logger.Debug("Media property changed: " + mediaProperties.Title + " " + mediaSession.ControlSession.GetPlaybackInfo().PlaybackStatus);
+        Logger.Debug("Media property changed: " + mediaProperties.Title + " " + TryGetPlaybackInfo(mediaSession.ControlSession)?.PlaybackStatus);
 #endif
         var currentActiveSession = GetActiveMediaSession();
         if (currentActiveSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
+            if (IsVisible) SetSeekTarget(null);
             return;
         }
 
@@ -899,7 +889,8 @@ public partial class MainWindow : MicaWindow
         if (songInfo == null)
             return;
 
-        var playbackInfo = currentActiveSession.ControlSession.GetPlaybackInfo();
+        var playbackInfo = TryGetPlaybackInfo(currentActiveSession.ControlSession);
+        if (playbackInfo is null) return;
 
         var track = (currentActiveSession.Id, songInfo.Title, songInfo.Artist);
         var check = (track, playbackInfo.PlaybackStatus);
@@ -945,32 +936,7 @@ public partial class MainWindow : MicaWindow
             });
         }
 
-        if (IsVisible)
-        {
-            var focusedSession = GetActiveMediaSession();
-            if (focusedSession != null)
-            {
-                HandlePlayBackState(focusedSession.ControlSession.GetPlaybackInfo()?.PlaybackStatus);
-                UpdateUI(focusedSession);
-            }
-        }
-    }
-
-    private void MediaManager_OnAnyTimelinePropertyChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionTimelineProperties timelineProperties)
-    {
-        if (GetActiveMediaSession() is not { } session || session.Id != mediaSession.Id) return;
-
-        if (_seekBarEnabled)
-        {
-            Dispatcher.Invoke(() =>
-            {
-                if (Visibility != Visibility.Visible || _isHiding || _seek.IsBusy) return;
-
-                _lastSelfUpdateTimestamp = DateTime.Now;
-                UpdateSeekbarCurrentDuration(session.ControlSession.GetTimelineProperties().Position);
-                HandlePlayBackState(session.ControlSession.GetPlaybackInfo().PlaybackStatus);
-            });
-        }
+        if (IsVisible) UpdateUI(GetActiveMediaSession());
     }
 
     private void MediaManager_OnAnySessionClosed(MediaSession mediaSession)
@@ -978,17 +944,18 @@ public partial class MainWindow : MicaWindow
 #if DEBUG
         Logger.Debug("Session closed: " + (mediaSession.Id).ToString());
 #endif
-        Dispatcher.InvokeAsync(() =>
+        if (!Dispatcher.CheckAccess())
         {
-            if (!_isCleaningUp && ReferenceEquals(_displayedTarget?.Session, mediaSession.ControlSession))
-                SetSeekTarget(null);
-        });
+            Dispatcher.InvokeAsync(() => MediaManager_OnAnySessionClosed(mediaSession));
+            return;
+        }
+        if (_isCleaningUp) return;
         if (!string.IsNullOrEmpty(SettingsManager.Current.PinnedSessionId)
             && SettingsManager.Current.PinnedSessionId == mediaSession.Id)
         {
             SettingsManager.Current.PinnedSessionId = string.Empty;
         }
-        UpdateTaskbar();
+        RefreshFilteredMedia();
     }
 
     private static IntPtr SetHook(LowLevelKeyboardProc proc) // set the keyboard hook
@@ -1114,18 +1081,11 @@ public partial class MainWindow : MicaWindow
             _isHiding = true;
             cts.Cancel();
             await Task.Delay(getDuration());
-            if (_isHiding)
-            {
-                Hide();
-                if (_seekBarEnabled)
-                    HandlePlayBackState(GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused);
-            }
+            if (_isHiding) Hide();
             return;
         }
 
         UpdateUI(activeSession);
-        if (_seekBarEnabled)
-            HandlePlayBackState(activeSession.ControlSession.GetPlaybackInfo().PlaybackStatus);
 
         if (nextUpWindow != null) // close NextUpWindow if it's open
         {
@@ -1136,6 +1096,7 @@ public partial class MainWindow : MicaWindow
         if (_isHiding == true)
         {
             _isHiding = false;
+            if (IsVisible) RestoreSeekbar();
             OpenAnimation(this, reserveNativeVolumeOsdSpace: true);
         }
         cts.Cancel();
@@ -1178,8 +1139,6 @@ public partial class MainWindow : MicaWindow
                         await Task.Delay(getDuration());
                         if (_isHiding == false) return;
                         Hide();
-                        if (_seekBarEnabled)
-                            HandlePlayBackState(GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused);
                         break;
                     }
                 }
@@ -1197,7 +1156,7 @@ public partial class MainWindow : MicaWindow
         ControlClose.Visibility = SettingsManager.Current.MediaFlyoutAlwaysDisplay && SettingsManager.Current.CompactLayout ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void UpdateUI(MediaSession mediaSession)
+    private void UpdateUI(MediaSession? mediaSession)
     {
         if (_layout != SettingsManager.Current.CompactLayout ||
             _shuffleEnabled != SettingsManager.Current.ShuffleEnabled ||
@@ -1208,19 +1167,14 @@ public partial class MainWindow : MicaWindow
             _alwaysDisplay != SettingsManager.Current.MediaFlyoutAlwaysDisplay)
             UpdateUILayout();
 
-        // sometimes mediaSession.ControlSession can be null
-        if (mediaSession.ControlSession == null)
-            return;
-
-        var controlSession = mediaSession.ControlSession;
-
         Dispatcher.Invoke(() =>
         {
             UpdateMediaFlyoutCloseButtonVisibility();
             this.EnableBackdrop(); // ensures the backdrop is enabled as sometimes it gets disabled
 
-            if (mediaSession == null)
+            if (mediaSession?.ControlSession is not { } controlSession)
             {
+                SetSeekTarget(null);
                 SongTitle.Text = "No media playing";
                 SongArtist.Text = string.Empty;
                 _songCover.Source = null;
@@ -1233,7 +1187,7 @@ public partial class MainWindow : MicaWindow
                 return;
             }
 
-            var mediaProperties = controlSession.GetPlaybackInfo();
+            var mediaProperties = TryGetPlaybackInfo(controlSession);
             if (mediaProperties != null)
             {
                 if (mediaProperties.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
@@ -1332,6 +1286,8 @@ public partial class MainWindow : MicaWindow
                 }
             }
 
+            if (!ReferenceEquals(_displayedTarget?.Session, controlSession))
+                SetSeekTarget(null);
             var songInfo = TryGetMediaProperties(controlSession);
             if (songInfo == null)
                 return;
@@ -1371,28 +1327,8 @@ public partial class MainWindow : MicaWindow
 
                 SongImagePlaceholder.Visibility = SongImage.ImageSource == null ? Visibility.Visible : Visibility.Collapsed;
 
-                if (_seekBarEnabled)
-                {
-                    var timeline = controlSession.GetTimelineProperties();
-
-                    // State tracking
-                    bool mediaSessionSupportsSeekbar = timeline.MaxSeekTime.TotalSeconds >= 1.0; // Heuristics
-
-                    if (_mediaSessionSupportsSeekbar != mediaSessionSupportsSeekbar)
-                    {
-                        _mediaSessionSupportsSeekbar = mediaSessionSupportsSeekbar;
-                        UpdateUILayout();
-                        // Force refly
-                        _isHiding = true;
-                        ShowMediaFlyout();
-                    }
-
-                    if (mediaSessionSupportsSeekbar)
-                    {
-                        Seekbar.Maximum = timeline.MaxSeekTime.TotalSeconds;
-                        SeekbarMaxDuration.Text = timeline.MaxSeekTime.ToString(timeline.MaxSeekTime.Hours > 0 ? @"hh\:mm\:ss" : @"mm\:ss");
-                    }
-                }
+                if (_seekBarEnabled && ReadTimeline(controlSession, playback: mediaProperties) is { } timeline)
+                    ApplyTimeline(timeline);
             }
         });
     }
@@ -1452,7 +1388,7 @@ public partial class MainWindow : MicaWindow
             SongTitle.HorizontalAlignment = alignment;
             SongArtist.HorizontalAlignment = alignment;
 
-            SeekbarWrapper.Visibility = SettingsManager.Current.SeekbarEnabled ? Visibility.Visible : Visibility.Collapsed;
+            SeekbarWrapper.Visibility = SettingsManager.Current.SeekbarEnabled && _mediaSessionSupportsSeekbar ? Visibility.Visible : Visibility.Collapsed;
         });
 
         _layout = SettingsManager.Current.CompactLayout;
@@ -1532,50 +1468,6 @@ public partial class MainWindow : MicaWindow
         }
     }
 
-    private void SeekbarUpdateUi(object? sender)
-    {
-        if (DateTime.Now.Subtract(_lastSelfUpdateTimestamp).TotalSeconds < 1) return;
-
-        if (!_seekBarEnabled || Visibility != Visibility.Visible || _seek.IsBusy) return;
-        if (GetActiveMediaSession() is not { } session) return;
-
-        var timeline = session.ControlSession.GetTimelineProperties();
-        var pos = timeline.Position + (DateTime.Now - timeline.LastUpdatedTime.DateTime);
-        if (pos > timeline.EndTime)
-        {
-            HandlePlayBackState(GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
-            return;
-        }
-
-        UpdateSeekbarCurrentDuration(pos);
-    }
-
-    private void UpdateSeekbarCurrentDuration(TimeSpan pos)
-    {
-        Dispatcher.Invoke(() =>
-        {
-            Seekbar.Value = pos.TotalSeconds;
-            SeekbarCurrentDuration.Text = pos.ToString(pos.Hours > 0 ? @"hh\:mm\:ss" : @"mm\:ss");
-        });
-    }
-
-    private void HandlePlayBackState(GlobalSystemMediaTransportControlsSessionPlaybackStatus? status)
-    {
-        if (status == null) return;
-        if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-        {
-            if (_isActive) return;
-            _isActive = true;
-            _positionTimer.Change(0, _seekbarUpdateInterval);
-        }
-        else
-        {
-            if (!_isActive) return;
-            _isActive = false;
-            _positionTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        }
-    }
-
     private void CleanupResources()
     {
         // try saving settings before exiting if window is still open
@@ -1594,7 +1486,9 @@ public partial class MainWindow : MicaWindow
         try
         {
             _isCleaningUp = true;
-            CancelSeek();
+            StopSeekbar();
+            _positionTimer.Tick -= SeekbarUpdateUi;
+            Seekbar.IsVisibleChanged -= Seekbar_OnIsVisibleChanged;
             _displayRefreshTimer.Stop();
             _displayRefreshTimer.Tick -= DisplayRefreshTimer_Tick;
 
@@ -1607,8 +1501,6 @@ public partial class MainWindow : MicaWindow
             DisposeHeadsetControls();
 
             // dispose managed resources
-            _positionTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            _positionTimer?.Dispose();
             cts?.Cancel();
             cts?.Dispose();
 
