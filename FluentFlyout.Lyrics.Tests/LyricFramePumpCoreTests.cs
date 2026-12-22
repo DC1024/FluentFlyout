@@ -186,6 +186,32 @@ public sealed class LyricFramePumpCoreTests
     }
 
     [Fact]
+    public async Task LateOrReplacedArtworkDoesNotRestartLyricsOrForceAnExtraFrame()
+    {
+        var clock = new ManualTimeProvider();
+        var coordinator = new CountingCoordinator();
+        using var sync = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var snapshot = Snapshot(true);
+        using var pump = new LyricFramePumpCore(() => snapshot, sync, timeProvider: clock);
+        pump.Start();
+        Assert.Equal("Line one", (await pump.TickAsync())?.CurrentLine);
+        var document = sync.CurrentDocument;
+
+        foreach (var bytes in new byte[]?[] { [1], [2], null })
+        {
+            snapshot = snapshot with { CoverImageBytes = bytes };
+            clock.AdvanceMilliseconds(40);
+            Assert.Null(await pump.TickAsync());
+        }
+
+        snapshot = snapshot with { Position = TimeSpan.FromSeconds(6) };
+        clock.AdvanceMilliseconds(40);
+        Assert.Equal("Line two", (await pump.TickAsync())?.CurrentLine);
+        Assert.Same(document, sync.CurrentDocument);
+        Assert.Equal(1, coordinator.ResolveCallCount);
+    }
+
+    [Fact]
     public async Task PositionAdvanceCrossingALineEmitsANewFrame()
     {
         var clock = new ManualTimeProvider();

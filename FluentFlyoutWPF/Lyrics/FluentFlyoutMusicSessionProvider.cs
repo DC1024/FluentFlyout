@@ -3,13 +3,10 @@
 //
 // 本文件为本仓库新增，不源自 TaskbarLyrics。
 
-using FluentFlyout.Classes.Utils;
 using FluentFlyout.Lyrics.Abstractions;
 using FluentFlyout.Lyrics.Models;
 using FluentFlyout.Lyrics.Timeline;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Windows.Media.Imaging;
 using Windows.Media.Control;
 using static WindowsMediaController.MediaManager;
 
@@ -173,17 +170,16 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
 
         LastTrack = track;
 
+        // 封面由媒体属性变化事件更新。歌词每 33 ms 采样一次，不打开图片流。
         return Task.FromResult(new PlaybackSnapshot(
             isPlaying,
             position,
             track,
-            CoverImageBytes: ReadCoverBytes(properties.Thumbnail),
             RawPosition: rawPosition,
             ExtrapolatedPosition: extrapolated,
-            IsCoverLoading: false,
             SourceAppUserModelId: sessionId,
             // SMTC 的 PlaybackControls 没有 IsSeekEnabled 这类成员，
-            // FF 现有做法是看 MaxSeekTime（MainWindow.xaml.cs:1329），这里沿用同一判据。
+            // 这里与进度条一样按 MaxSeekTime 判断。
             CanSeek: timeline?.MaxSeekTime.TotalSeconds >= 1.0));
     }
 
@@ -222,48 +218,6 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         }
 
         return (raw, lastUpdated, age);
-    }
-
-    /// <summary>
-    /// 封面转 byte[]。
-    ///
-    /// <c>BitmapHelper.GetThumbnail</c> 内部会 <c>Freeze()</c>，所以拿到的
-    /// <see cref="BitmapImage"/> 可以跨线程读。这里用 PNG 编码而不是原始像素，
-    /// 因为歌词引擎只把封面当「给 UI 的不透明载荷」透传，PNG 更省内存。
-    /// </summary>
-    /// <remarks>
-    /// 类型必须写 <c>global::Windows.Storage...</c>：本工程引用了
-    /// <c>FluentFlyout.Windows</c> 命名空间，裸写 <c>Windows.*</c> 会被它遮蔽，
-    /// 报「命名空间 FluentFlyout.Windows 中不存在 Storage」。
-    /// </remarks>
-    private static byte[]? ReadCoverBytes(
-        global::Windows.Storage.Streams.IRandomAccessStreamReference? thumbnail)
-    {
-        if (thumbnail is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var image = BitmapHelper.GetThumbnail(thumbnail);
-            if (image is null)
-            {
-                return null;
-            }
-
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(image));
-
-            using var buffer = new MemoryStream();
-            encoder.Save(buffer);
-            return buffer.ToArray();
-        }
-        catch (Exception ex) when (ex is IOException or NotSupportedException or InvalidOperationException)
-        {
-            // 封面只是装饰，取不到就不给，绝不能让它影响歌词主链路。
-            return null;
-        }
     }
 
     /// <summary>
