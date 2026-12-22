@@ -232,6 +232,15 @@ jobs:
           if (-not $trx) { "未找到 results.trx" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY; exit 0 }
           [xml]$doc = Get-Content $trx.FullName -Encoding utf8
           $c = $doc.TestRun.ResultSummary.Counters
+          # 直接在检查详情显示失败用例，保留完整 TRX 供排查。
+          $failed = $doc.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' }
+          foreach ($test in ($failed | Select-Object -First 10)) {
+            $errorInfo = $test.Output.ErrorInfo
+            $detail = "$($test.testName) - $($errorInfo.Message)`n$($errorInfo.StackTrace)"
+            $detail = $detail.Substring(0, [Math]::Min($detail.Length, 2000))
+            $escaped = $detail.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$escaped"
+          }
           "| 总数 | 通过 | 失败 | 跳过 |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           "|---|---|---|---|"              | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           "| $($c.total) | $($c.passed) | $($c.failed) | $($c.notExecuted) |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY

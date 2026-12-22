@@ -28,6 +28,7 @@ public sealed class LyricSyncService : IDisposable
     /// </para>
     /// </summary>
     private static readonly TimeSpan EstimatedTailMargin = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultFinalLineDuration = TimeSpan.FromSeconds(5);
 
     private readonly ILyricResolutionCoordinator _coordinator;
     private readonly Func<string?, TimeSpan> _getPlayerLeadTime;
@@ -52,6 +53,10 @@ public sealed class LyricSyncService : IDisposable
     private long _documentLoadedTicks;
     private TimeSpan? _lastSearchDuration;
     private TimeSpan? _currentTrackEndEstimate;
+
+    // 偏移读写必须使用同一次采样的曲目和歌词源，不能只按显示标题判断换歌。
+    public (TrackInfo Track, string Source)? CurrentOffsetTarget { get; private set; }
+    public event Action? OffsetTargetChanged;
 
     public string? CurrentLyricSourceApp => _currentLyricSourceApp;
     public LyricAcquisitionKind CurrentLyricAcquisition => _currentLyricAcquisition;
@@ -89,6 +94,8 @@ public sealed class LyricSyncService : IDisposable
     /// </para>
     /// </summary>
     public LyricDocument? CurrentDocument => _currentDocument;
+
+    internal bool HasTrack => _currentTrack is not null;
 
     public LyricSyncService(
         ILyricResolutionCoordinator coordinator,
@@ -129,6 +136,7 @@ public sealed class LyricSyncService : IDisposable
             _durationCorrectionConsumed = false;
             _lastEmittedLineIndex = -1;
             PublishTrackEndEstimate(null);
+            ClearOffsetTarget();
             return Task.FromResult(new LyricDisplayFrame("", "", "", 0, -1));
         }
 
@@ -166,6 +174,9 @@ public sealed class LyricSyncService : IDisposable
                 StartLyricsUpdate(trackId);
             }
         }
+
+        // 在帧去重之前同步。检索完成、切源、曲长更新都可能不改变显示文本。
+        UpdateOffsetTarget(snapshot.Track);
 
         if (_currentDocument == null || _currentDocument.Lines.Count == 0)
         {
@@ -228,17 +239,18 @@ public sealed class LyricSyncService : IDisposable
         var currentText = currentLine.Text;
         var nextText = nextLine?.Text ?? "";
 
-        // Calculate progress within line for syllable animation
-        double progress = 0;
-        if (nextLine != null)
+        // 普通行仍按下一句起点滚动。末句没有下一句，优先使用歌词时间，
+        // 其次使用播放器曲长。两者都缺失时只给滚动一个固定时长。
+        var end = nextLine?.Timestamp ?? _currentDocument.FinalLineEnd ?? snapshot.Track.Duration;
+        var duration = end > currentLine.Timestamp ? end - currentLine.Timestamp : TimeSpan.Zero;
+        if (nextLine is null && duration <= TimeSpan.Zero)
         {
-            var duration = nextLine.Timestamp - currentLine.Timestamp;
-            var elapsed = position - currentLine.Timestamp;
-            if (duration > TimeSpan.Zero)
-            {
-                progress = Math.Clamp(elapsed.TotalMilliseconds / duration.TotalMilliseconds, 0, 1);
-            }
+            duration = DefaultFinalLineDuration;
         }
+
+        var progress = duration > TimeSpan.Zero && (nextLine is not null || !_currentDocument.IsPureMusic)
+            ? Math.Clamp((position - currentLine.Timestamp).TotalMilliseconds / duration.TotalMilliseconds, 0, 1)
+            : 0;
 
         return Task.FromResult(new LyricDisplayFrame(
             currentText,
@@ -252,6 +264,41 @@ public sealed class LyricSyncService : IDisposable
             nextLine?.Translation,
             _currentDocumentHasTranslation
         ));
+    }
+
+    internal void ClearOffsetTarget()
+    {
+        if (CurrentOffsetTarget is null) return;
+
+        CurrentOffsetTarget = null;
+        OffsetTargetChanged?.Invoke();
+    }
+
+    private void UpdateOffsetTarget(TrackInfo track)
+    {
+        if (_currentLyricSourceApp is not { Length: > 0 } source)
+        {
+            ClearOffsetTarget();
+            return;
+        }
+
+        if (CurrentOffsetTarget is { } previous &&
+            previous.Track.Title == track.Title && previous.Track.Artist == track.Artist &&
+            previous.Track.SourceApp == track.SourceApp && previous.Source == source &&
+            TrackLyricOffsetStore.CreateDurationBucket(previous.Track.Duration) ==
+            TrackLyricOffsetStore.CreateDurationBucket(track.Duration))
+        {
+            return;
+        }
+
+        if (!TrackLyricOffsetStore.TryCreateIdentity(track, source, out _))
+        {
+            ClearOffsetTarget();
+            return;
+        }
+
+        CurrentOffsetTarget = (track, source);
+        OffsetTargetChanged?.Invoke();
     }
 
     public bool TryApplyResolvedLyrics(TrackInfo track, ResolvedLyrics resolved)
@@ -292,6 +339,7 @@ public sealed class LyricSyncService : IDisposable
         _lastEmittedLineIndex = -1;
         _lastSearchDuration = NormalizeDuration(track.Duration);
         _durationCorrectionConsumed = true;
+        UpdateOffsetTarget(track);
         return true;
     }
 

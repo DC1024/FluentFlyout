@@ -48,17 +48,8 @@ internal sealed class LyricsService : IDisposable
     /// </summary>
     public event EventHandler<LyricDisplayFrame>? FrameReady;
 
-    /// <summary>
-    /// 当前曲目变化（换歌 / 停止播放）。参数为 <c>null</c> 表示没有曲目。
-    ///
-    /// 设置界面用它把「当前歌曲偏移」滑块的显示同步成新曲目的已存值。
-    /// 由 <see cref="OnFrameReady"/> 顺带检测——不额外采样，
-    /// 帧里本来就带 <c>Title</c>，够判断换没换歌。
-    /// </summary>
-    public event EventHandler<string?>? CurrentTrackChanged;
-
-    /// <summary>最近一帧的曲目标题，用于检测换歌。</summary>
-    private string? _lastFrameTitle;
+    /// <summary>当前偏移或编辑目标变化。没有可写的曲目和歌词源时传 null。</summary>
+    public event Action<int?>? CurrentOffsetChanged;
 
     /// <summary>
     /// 上一次通知出去的歌词文档。按**引用**比较：Core 换歌时会换成新实例，
@@ -96,41 +87,17 @@ internal sealed class LyricsService : IDisposable
     /// <summary>连续空帧多少次之后报一次日志。见 <see cref="_emptyFrameStreak"/>。</summary>
     private const int EmptyFrameReportThreshold = 90;
 
-    /// <summary>
-    /// 当前曲目的歌词源（如 <c>qqmusic</c>）。偏移按「曲目 + 源」存，
-    /// 写回时必须带上它，否则会存到另一条记录上。
-    /// </summary>
-    public string? CurrentLyricSource => _syncService.CurrentLyricSourceApp;
-
-    /// <summary>
-    /// 最近一次采样到的曲目。设置界面保存偏移时需要它做定位键。
-    /// </summary>
-    public TrackInfo? CurrentTrack { get; private set; }
-
-    /// <summary>
-    /// 读出当前曲目已保存的偏移（毫秒）。没有曲目或没有记录时返回 0。
-    /// </summary>
-    public int GetCurrentOffsetMilliseconds()
+    private void OnOffsetTargetChanged()
     {
-        if (CurrentTrack is not { } track)
-        {
-            return 0;
-        }
-
-        return _offsetStore.GetOffsetMilliseconds(track, CurrentLyricSource);
+        CurrentOffsetChanged?.Invoke(_syncService.CurrentOffsetTarget is { } target
+            ? _offsetStore.GetOffsetMilliseconds(target.Track, target.Source)
+            : null);
     }
 
-    /// <summary>
-    /// 保存当前曲目的偏移（毫秒）。
-    ///
-    /// 异步落库，但**先同步更新内存里的值**——<see cref="LyricSyncService"/>
-    /// 每帧现取偏移，内存值一改下一帧就生效，用户拖完滑块立刻看到效果，
-    /// 不必等磁盘写完。
-    /// </summary>
-    /// <returns>true 表示已受理（内存已更新且落库任务已排队）。</returns>
+    /// <summary>用设置界面最后一次同步的曲目和歌词源保存偏移。</summary>
     public bool SaveCurrentOffsetMilliseconds(int milliseconds)
     {
-        if (_isDisposed || CurrentTrack is not { } track || CurrentLyricSource is not { Length: > 0 } source)
+        if (_isDisposed || _syncService.CurrentOffsetTarget is not { } target)
         {
             return false;
         }
@@ -141,8 +108,7 @@ internal sealed class LyricsService : IDisposable
             TrackLyricOffsetStore.MaximumOffsetMilliseconds);
 
         // 不 await：写盘失败只记日志，不该让 UI 卡住或弹窗。
-        // 内存值已由 store 同步更新，下一帧就生效。
-        _ = _offsetStore.SetOffsetAsync(track, source, clamped).ContinueWith(
+        _ = _offsetStore.SetOffsetAsync(target.Track, target.Source, clamped).ContinueWith(
             task =>
             {
                 if (task.IsCompletedSuccessfully && !task.Result.IsSaved)
@@ -184,6 +150,7 @@ internal sealed class LyricsService : IDisposable
             // 都是 0，没有这个值本地时钟就只增不减，单曲循环第二遍起歌词会卡在末行。
             onTrackEndEstimateChanged: _sessionProvider.SetTrackEndEstimate);
 
+        _syncService.OffsetTargetChanged += OnOffsetTargetChanged;
         _pump = new LyricFramePump(_sessionProvider, _syncService, dispatcher);
         _pump.FrameReady += OnFrameReady;
         _pump.TickFailed += OnTickFailed;
@@ -252,17 +219,6 @@ internal sealed class LyricsService : IDisposable
 
     private void OnFrameReady(object? sender, LyricDisplayFrame frame)
     {
-        // 换歌检测顺带在这里做，不额外采样：帧里本来就带 Title，
-        // 而「标题变了」在这个功能里等价于「换歌了」——
-        // 同名不同歌会让偏移滑块显示错值，代价可接受（用户点一下就好），
-        // 换来的是不必再维护一套独立的曲目比对逻辑。
-        if (!string.Equals(_lastFrameTitle, frame.Title, StringComparison.Ordinal))
-        {
-            _lastFrameTitle = frame.Title;
-            CurrentTrack = _sessionProvider.LastTrack;
-            CurrentTrackChanged?.Invoke(this, frame.Title);
-        }
-
         TrackEmptyFrameDiagnostics(frame);
 
         // 文档变了要先通知：渲染层拿它算「整首歌的固定宽度」，
@@ -379,6 +335,7 @@ internal sealed class LyricsService : IDisposable
         // 最后释放下游。反过来会让最后一次 Tick 撞上已释放的 syncService。
         _pump.FrameReady -= OnFrameReady;
         _pump.TickFailed -= OnTickFailed;
+        _syncService.OffsetTargetChanged -= OnOffsetTargetChanged;
         _pump.Dispose();
         _syncService.Dispose();
         _coordinator.Dispose();

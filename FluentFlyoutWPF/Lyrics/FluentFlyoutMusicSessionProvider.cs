@@ -3,13 +3,10 @@
 //
 // 本文件为本仓库新增，不源自 TaskbarLyrics。
 
-using FluentFlyout.Classes.Utils;
 using FluentFlyout.Lyrics.Abstractions;
 using FluentFlyout.Lyrics.Models;
 using FluentFlyout.Lyrics.Timeline;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Windows.Media.Imaging;
 using Windows.Media.Control;
 using static WindowsMediaController.MediaManager;
 
@@ -52,13 +49,7 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
     /// <summary>最近一次采样得到的会话 Id，供诊断与 seek 使用。</summary>
     public string? LastSessionId { get; private set; }
 
-    /// <summary>
-    /// 最近一次采样得到的曲目。没有播放内容时为 <c>null</c>。
-    ///
-    /// 暴露出来是为了让装配层能拿到「当前是哪首歌」——
-    /// 单曲偏移的存取需要完整的 <see cref="TrackInfo"/> 做定位键，
-    /// 而帧里只有标题文本。
-    /// </summary>
+    /// <summary>最近一次成功采样的曲目，供曲长诊断使用。</summary>
     public TrackInfo? LastTrack { get; private set; }
 
     /// <summary>
@@ -125,7 +116,8 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         }
 
         var sessionId = session.Id ?? string.Empty;
-        if (!string.Equals(LastSessionId, sessionId, StringComparison.Ordinal))
+        var sessionChanged = !string.Equals(LastSessionId, sessionId, StringComparison.Ordinal);
+        if (sessionChanged)
         {
             // 换会话时清空策略状态，否则会拿上一个播放器的时间轴做漂移校正。
             _timelineRegistry.Reset();
@@ -135,8 +127,12 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         var properties = TryGetMediaProperties(control);
         if (properties is null)
         {
-            LastTrack = null;
-            return Task.FromResult(new PlaybackSnapshot(false, TimeSpan.Zero, Track: null));
+            if (sessionChanged) LastTrack = null;
+
+            return Task.FromResult(new PlaybackSnapshot(false, TimeSpan.Zero, Track: null)
+            {
+                IsMetadataUnavailable = !sessionChanged
+            });
         }
 
         var playback = TryGetPlaybackInfo(control);
@@ -173,17 +169,16 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
 
         LastTrack = track;
 
+        // 封面由媒体属性变化事件更新。歌词每 33 ms 采样一次，不打开图片流。
         return Task.FromResult(new PlaybackSnapshot(
             isPlaying,
             position,
             track,
-            CoverImageBytes: ReadCoverBytes(properties.Thumbnail),
             RawPosition: rawPosition,
             ExtrapolatedPosition: extrapolated,
-            IsCoverLoading: false,
             SourceAppUserModelId: sessionId,
             // SMTC 的 PlaybackControls 没有 IsSeekEnabled 这类成员，
-            // FF 现有做法是看 MaxSeekTime（MainWindow.xaml.cs:1329），这里沿用同一判据。
+            // 这里与进度条一样按 MaxSeekTime 判断。
             CanSeek: timeline?.MaxSeekTime.TotalSeconds >= 1.0));
     }
 
@@ -222,48 +217,6 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         }
 
         return (raw, lastUpdated, age);
-    }
-
-    /// <summary>
-    /// 封面转 byte[]。
-    ///
-    /// <c>BitmapHelper.GetThumbnail</c> 内部会 <c>Freeze()</c>，所以拿到的
-    /// <see cref="BitmapImage"/> 可以跨线程读。这里用 PNG 编码而不是原始像素，
-    /// 因为歌词引擎只把封面当「给 UI 的不透明载荷」透传，PNG 更省内存。
-    /// </summary>
-    /// <remarks>
-    /// 类型必须写 <c>global::Windows.Storage...</c>：本工程引用了
-    /// <c>FluentFlyout.Windows</c> 命名空间，裸写 <c>Windows.*</c> 会被它遮蔽，
-    /// 报「命名空间 FluentFlyout.Windows 中不存在 Storage」。
-    /// </remarks>
-    private static byte[]? ReadCoverBytes(
-        global::Windows.Storage.Streams.IRandomAccessStreamReference? thumbnail)
-    {
-        if (thumbnail is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var image = BitmapHelper.GetThumbnail(thumbnail);
-            if (image is null)
-            {
-                return null;
-            }
-
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(image));
-
-            using var buffer = new MemoryStream();
-            encoder.Save(buffer);
-            return buffer.ToArray();
-        }
-        catch (Exception ex) when (ex is IOException or NotSupportedException or InvalidOperationException)
-        {
-            // 封面只是装饰，取不到就不给，绝不能让它影响歌词主链路。
-            return null;
-        }
     }
 
     /// <summary>

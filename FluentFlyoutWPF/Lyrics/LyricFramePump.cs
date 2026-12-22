@@ -64,6 +64,7 @@ internal sealed class LyricFramePump : IDisposable
             () => sessionProvider.GetCurrentAsync().GetAwaiter().GetResult(),
             syncService,
             timeProvider: timeProvider);
+        _core.TrackCleared += frame => FrameReady?.Invoke(this, frame);
 
         _timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
         {

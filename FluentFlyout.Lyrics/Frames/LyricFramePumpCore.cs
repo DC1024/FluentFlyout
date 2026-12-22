@@ -61,6 +61,9 @@ public sealed class LyricFramePumpCore : IDisposable
         }
     }
 
+    /// <summary>会话结束时仅通知一次，普通无曲目 tick 仍返回 null。</summary>
+    public event Action<LyricDisplayFrame>? TrackCleared;
+
     /// <summary>当前帧间隔。</summary>
     public TimeSpan Interval => _interval;
 
@@ -97,6 +100,8 @@ public sealed class LyricFramePumpCore : IDisposable
             _isStarted = false;
             _deduplicator.Reset();
         }
+
+        _syncService.ClearOffsetTarget();
     }
 
     /// <summary>
@@ -128,11 +133,21 @@ public sealed class LyricFramePumpCore : IDisposable
 
         var snapshot = _snapshotProvider();
 
-        // 没有曲目时不必惊动歌词引擎：直接推空帧，并让去重器复位，
-        // 保证下次有歌时第一帧一定能出去。
+        if (snapshot.IsMetadataUnavailable)
+        {
+            return null;
+        }
+
         if (snapshot.Track is null)
         {
             _deduplicator.Reset();
+            if (_syncService.HasTrack)
+            {
+                // 会话结束时同步清理检索、文档和曲长，否则同曲重连不会重新下发曲长。
+                var empty = await _syncService.GetDisplayFrameAsync(snapshot).ConfigureAwait(false);
+                TrackCleared?.Invoke(empty);
+            }
+
             return null;
         }
 

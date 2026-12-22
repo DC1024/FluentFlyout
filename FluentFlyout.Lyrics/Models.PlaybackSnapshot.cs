@@ -16,4 +16,8 @@ public sealed record PlaybackSnapshot(
     TimeSpan? ExtrapolatedPosition = null,
     bool IsCoverLoading = false,
     string SourceAppUserModelId = "",
-    bool CanSeek = false);
+    bool CanSeek = false)
+{
+    /// <summary>同一会话的元数据暂时读取失败，跳过本次采样，保留歌词和时间轴。</summary>
+    public bool IsMetadataUnavailable { get; init; }
+}

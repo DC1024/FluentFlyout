@@ -7,6 +7,7 @@ using FluentFlyout.Lyrics.Abstractions;
 using FluentFlyout.Lyrics.Frames;
 using FluentFlyout.Lyrics.Models;
 using FluentFlyout.Lyrics.Services;
+using FluentFlyout.Lyrics.Timeline;
 using Xunit;
 
 namespace FluentFlyout.Lyrics.Tests;
@@ -166,6 +167,75 @@ public sealed class LyricFramePumpCoreTests
     }
 
     [Fact]
+    public async Task ReconnectingSameTrackRestoresLocalClockLoopAfterSessionReset()
+    {
+        var clock = new ManualTimeProvider();
+        var registry = TimelinePositionStrategyRegistry.CreateDefault(clock);
+        var coordinator = new CountingCoordinator();
+        using var sync = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero,
+            onTrackEndEstimateChanged: registry.SetTrackEndEstimate);
+        var sample = new TimelineSample("cloudmusic.exe", "Home", "Artist", true,
+            TimeSpan.Zero, DateTimeOffset.FromFileTime(0), TimeSpan.Zero, TimeSpan.Zero);
+        var track = new TrackInfo("id", sample.Title, sample.Artist, "", sample.SourceAppUserModelId, TimeSpan.Zero);
+        var connected = true;
+        using var pump = new LyricFramePumpCore(() => connected
+            ? new PlaybackSnapshot(true, registry.Select(sample).Position, track)
+            : new PlaybackSnapshot(false, TimeSpan.Zero, null), sync, timeProvider: clock);
+        var cleared = new List<LyricDisplayFrame>();
+        pump.TrackCleared += cleared.Add;
+        pump.Start();
+        await pump.TickAsync();
+
+        // 最后一句在第 5 秒，缺少曲长时使用 30 秒尾奏余量。
+        Assert.Equal(TimeSpan.FromSeconds(35), sync.CurrentTrackEndEstimate);
+        connected = false;
+        registry.Reset();
+        clock.AdvanceSeconds(1);
+        Assert.Null(await pump.TickAsync());
+        Assert.Null(sync.CurrentDocument);
+        Assert.Null(sync.CurrentOffsetTarget);
+        Assert.Null(sync.CurrentTrackEndEstimate);
+        clock.AdvanceSeconds(1);
+        Assert.Null(await pump.TickAsync());
+        Assert.Empty(Assert.Single(cleared).CurrentLine);
+
+        connected = true;
+        clock.AdvanceSeconds(1);
+        Assert.NotNull(await pump.TickAsync());
+        Assert.Equal(2, coordinator.ResolveCallCount);
+        for (var loop = 0; loop < 2; loop++)
+        {
+            clock.AdvanceSeconds(34);
+            Assert.Equal(TimeSpan.FromSeconds(34), registry.Select(sample).Position);
+            clock.AdvanceSeconds(1);
+            Assert.Equal(TimeSpan.Zero, registry.Select(sample).Position);
+        }
+    }
+
+    [Fact]
+    public async Task UnavailableMetadataDoesNotRestartSearchOrClearTheDocument()
+    {
+        var clock = new ManualTimeProvider();
+        var coordinator = new CountingCoordinator();
+        using var sync = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var snapshot = Snapshot(true);
+        using var pump = new LyricFramePumpCore(() => snapshot, sync, timeProvider: clock);
+        pump.Start();
+        await pump.TickAsync();
+        var document = sync.CurrentDocument;
+
+        snapshot = Snapshot(false) with { IsMetadataUnavailable = true };
+        clock.AdvanceMilliseconds(40);
+        Assert.Null(await pump.TickAsync());
+        Assert.Same(document, sync.CurrentDocument);
+
+        snapshot = Snapshot(true);
+        clock.AdvanceMilliseconds(40);
+        await pump.TickAsync();
+        Assert.Equal(1, coordinator.ResolveCallCount);
+    }
+
+    [Fact]
     public async Task UnchangedFrameIsSuppressedOnSubsequentTicks()
     {
         // 位置完全不动时，歌词帧也应该完全一样 → 只推第一帧。
@@ -183,6 +253,32 @@ public sealed class LyricFramePumpCoreTests
 
         clock.AdvanceMilliseconds(40);
         Assert.Null(await pump.TickAsync());
+    }
+
+    [Fact]
+    public async Task LateOrReplacedArtworkDoesNotRestartLyricsOrForceAnExtraFrame()
+    {
+        var clock = new ManualTimeProvider();
+        var coordinator = new CountingCoordinator();
+        using var sync = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var snapshot = Snapshot(true);
+        using var pump = new LyricFramePumpCore(() => snapshot, sync, timeProvider: clock);
+        pump.Start();
+        Assert.Equal("Line one", (await pump.TickAsync())?.CurrentLine);
+        var document = sync.CurrentDocument;
+
+        foreach (var bytes in new byte[]?[] { [1], [2], null })
+        {
+            snapshot = snapshot with { CoverImageBytes = bytes };
+            clock.AdvanceMilliseconds(40);
+            Assert.Null(await pump.TickAsync());
+        }
+
+        snapshot = snapshot with { Position = TimeSpan.FromSeconds(6) };
+        clock.AdvanceMilliseconds(40);
+        Assert.Equal("Line two", (await pump.TickAsync())?.CurrentLine);
+        Assert.Same(document, sync.CurrentDocument);
+        Assert.Equal(1, coordinator.ResolveCallCount);
     }
 
     [Fact]

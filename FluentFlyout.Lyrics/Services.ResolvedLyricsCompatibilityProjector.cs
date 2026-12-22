@@ -65,7 +65,18 @@ public static class ResolvedLyricsCompatibilityProjector
 
         return new LyricDocument(
             lines.Select(ToLyricLine).ToArray(),
-            isPureMusic: resolved.Content.IsPureMusic);
+            isPureMusic: resolved.Content.IsPureMusic)
+        {
+            FinalLineEnd = GetFinalLineEnd(lines.LastOrDefault(), resolved.SourceTrackDuration)
+        };
+    }
+
+    private static TimeSpan? GetFinalLineEnd(ParsedLyricLine? line, TimeSpan? sourceDuration)
+    {
+        if (line is null) return null;
+        if (line.EndTime > line.StartTime) return line.EndTime;
+        if (line.Segments.Count > 0) return line.Segments.Max(segment => segment.EndTime);
+        return sourceDuration > line.StartTime ? sourceDuration : null;
     }
 
     private static LyricLine ToLyricLine(ParsedLyricLine line)

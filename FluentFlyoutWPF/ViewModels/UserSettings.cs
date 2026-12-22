@@ -708,6 +708,10 @@ public partial class UserSettings : ObservableObject
     public partial int LyricsOffsetMilliseconds { get; set; }
 
     [XmlIgnore]
+    [ObservableProperty]
+    public partial bool CanEditLyricsOffset { get; private set; }
+
+    [XmlIgnore]
     public string LyricsOffsetText
     {
         get => LyricsOffsetMilliseconds.ToString();
@@ -1433,12 +1437,13 @@ public partial class UserSettings : ObservableObject
     /// <summary>
     /// 换歌后把偏移滑块刷成该曲目的已存值。
     /// </summary>
-    internal void SyncLyricsOffsetFromTrack(int offsetMilliseconds)
+    internal void SyncLyricsOffsetFromTrack(int? offsetMilliseconds)
     {
         _syncingLyricsOffset = true;
         try
         {
-            LyricsOffsetMilliseconds = offsetMilliseconds;
+            CanEditLyricsOffset = offsetMilliseconds.HasValue;
+            LyricsOffsetMilliseconds = offsetMilliseconds ?? 0;
         }
         finally
         {
