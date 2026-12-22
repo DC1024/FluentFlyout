@@ -68,7 +68,6 @@ public partial class MainWindow : MicaWindow
     private readonly int _seekbarUpdateInterval = 300;
     private readonly Timer _positionTimer;
     private bool _isActive;
-    private bool _isDragging;
     private bool _isHiding = true;
 
     private LockWindow? lockWindow;
@@ -154,6 +153,12 @@ public partial class MainWindow : MicaWindow
         DataContext = SettingsManager.Current;
         WindowHelper.SetNoActivate(this); // prevents some fullscreen apps from minimizing
         InitializeComponent();
+        Seekbar.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(Seekbar_OnPreviewMouseLeftButtonDown), true);
+        Seekbar.AddHandler(PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler(Seekbar_OnPreviewMouseLeftButtonUp), true);
+        Seekbar.IsVisibleChanged += (_, _) =>
+        {
+            if (!Seekbar.IsVisible) CancelSeek();
+        };
         _songCover = new FantCover(SongImageBorder, SongImage);
         WindowHelper.SetTopmost(this); // more prevention of fullscreen apps minimizing
 
@@ -959,7 +964,7 @@ public partial class MainWindow : MicaWindow
         {
             Dispatcher.Invoke(() =>
             {
-                if (Visibility != Visibility.Visible || _isHiding || _isDragging) return;
+                if (Visibility != Visibility.Visible || _isHiding || _seek.IsBusy) return;
 
                 _lastSelfUpdateTimestamp = DateTime.Now;
                 UpdateSeekbarCurrentDuration(session.ControlSession.GetTimelineProperties().Position);
@@ -973,6 +978,11 @@ public partial class MainWindow : MicaWindow
 #if DEBUG
         Logger.Debug("Session closed: " + (mediaSession.Id).ToString());
 #endif
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!_isCleaningUp && ReferenceEquals(_displayedTarget?.Session, mediaSession.ControlSession))
+                SetSeekTarget(null);
+        });
         if (!string.IsNullOrEmpty(SettingsManager.Current.PinnedSessionId)
             && SettingsManager.Current.PinnedSessionId == mediaSession.Id)
         {
@@ -1328,6 +1338,7 @@ public partial class MainWindow : MicaWindow
 
             if (songInfo != null)
             {
+                SetSeekTarget(GetSeekTarget(controlSession, songInfo));
                 SongTitle.Text = songInfo.Title;
                 SongArtist.Text = songInfo.Artist;
                 var image = BitmapHelper.GetThumbnail(songInfo.Thumbnail);
@@ -1521,51 +1532,11 @@ public partial class MainWindow : MicaWindow
         }
     }
 
-    private void Seekbar_OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (_isDragging) return;
-        _isDragging = true;
-
-        Slider slider = (Slider)sender;
-        System.Windows.Point clickPosition = e.GetPosition(slider);
-        double thumbWidth = slider.Template.FindName("Thumb", slider) is Thumb thumb ? thumb.ActualWidth : 0;
-        double ratio = (clickPosition.X - thumbWidth / 2) / (slider.ActualWidth - thumbWidth);
-        ratio = Math.Max(0, Math.Min(1, ratio));
-        double targetSeconds = ratio * slider.Maximum;
-        // Bug: if the position is 0, then it will cause the position to not change when changing playback position
-        if (targetSeconds == 0) targetSeconds = 1;
-        Dispatcher.Invoke(() =>
-        {
-            Seekbar.Value = TimeSpan.FromSeconds(targetSeconds).TotalSeconds;
-        });
-    }
-
-    private async void Seekbar_OnPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (GetActiveMediaSession() is { } session)
-        {
-            var seekPosition = TimeSpan.FromSeconds(Seekbar.Value);
-            if (seekPosition == TimeSpan.Zero) seekPosition = TimeSpan.FromSeconds(1);
-            await session.ControlSession.TryChangePlaybackPositionAsync(seekPosition.Ticks);
-        }
-        _isDragging = false;
-    }
-
-    private void Seekbar_OnValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (!_isDragging) return;
-        var timespan = TimeSpan.FromSeconds(e.NewValue);
-        Dispatcher.Invoke(() =>
-        {
-            SeekbarCurrentDuration.Text = timespan.ToString(timespan.Hours > 0 ? @"hh\:mm\:ss" : @"mm\:ss");
-        });
-    }
-
     private void SeekbarUpdateUi(object? sender)
     {
         if (DateTime.Now.Subtract(_lastSelfUpdateTimestamp).TotalSeconds < 1) return;
 
-        if (!_seekBarEnabled || Visibility != Visibility.Visible || _isDragging) return;
+        if (!_seekBarEnabled || Visibility != Visibility.Visible || _seek.IsBusy) return;
         if (GetActiveMediaSession() is not { } session) return;
 
         var timeline = session.ControlSession.GetTimelineProperties();
@@ -1623,6 +1594,7 @@ public partial class MainWindow : MicaWindow
         try
         {
             _isCleaningUp = true;
+            CancelSeek();
             _displayRefreshTimer.Stop();
             _displayRefreshTimer.Tick -= DisplayRefreshTimer_Tick;
 
