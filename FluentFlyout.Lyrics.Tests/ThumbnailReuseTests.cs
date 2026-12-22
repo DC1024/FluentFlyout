@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using FluentFlyout.Classes.Utils;
@@ -10,7 +12,7 @@ namespace FluentFlyout.Lyrics.Tests;
 public sealed class ThumbnailReuseTests
 {
     [Fact]
-    public void PrecomputedHashOnlyOpensForDecodeAndCacheHitDoesNotReopen()
+    public async Task PrecomputedHashOnlyOpensForDecodeAndCacheHitDoesNotReopen()
     {
         var source = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null,
             new byte[] { 13, 37, 42, 255 }, 4);
@@ -18,11 +20,17 @@ public sealed class ThumbnailReuseTests
         encoder.Frames.Add(BitmapFrame.Create(source));
         using var buffer = new MemoryStream();
         encoder.Save(buffer);
-        buffer.Position = 0;
-        using var stream = buffer.AsRandomAccessStream();
+        var png = buffer.ToArray();
+
+        // WinRT opens a separate reader for hashing and decoding. The managed
+        // MemoryStream adapter does not support CloneStream.
+        using var stream = new InMemoryRandomAccessStream();
+        await stream.WriteAsync(png.AsBuffer());
+        stream.Seek(0);
         var thumbnail = new CountingThumbnail(RandomAccessStreamReference.CreateFromStream(stream));
 
         var hash = BitmapHelper.GetStableThumbnailHash(thumbnail);
+        Assert.Equal(BitConverter.ToInt32(SHA256.HashData(png), 0), hash);
         Assert.NotEqual(0, hash);
         Assert.Equal(1, thumbnail.Reads);
         var image = BitmapHelper.GetThumbnailWithHash(thumbnail, hash);
