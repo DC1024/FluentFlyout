@@ -43,6 +43,21 @@ public class UserSettingsMigrationTests
         """;
 
     [Fact]
+    public void OffsetEditingRequiresAResolvedSourceAndAcceptsZero()
+    {
+        var settings = new UserSettings();
+        Assert.False(settings.CanEditLyricsOffset);
+        settings.SyncLyricsOffsetFromTrack(600);
+        Assert.True(settings.CanEditLyricsOffset);
+        Assert.Equal(600, settings.LyricsOffsetMilliseconds);
+        settings.SyncLyricsOffsetFromTrack(0);
+        Assert.True(settings.CanEditLyricsOffset);
+        Assert.Equal(0, settings.LyricsOffsetMilliseconds);
+        settings.SyncLyricsOffsetFromTrack(null);
+        Assert.False(settings.CanEditLyricsOffset);
+    }
+
+    [Fact]
     public async Task LockedExportPreservesFileAndCanBeRetried()
     {
         using var directory = new TemporarySettingsDirectory();
@@ -272,6 +287,7 @@ public class UserSettingsMigrationTests
         var xml = writer.ToString();
 
         Assert.DoesNotContain("LyricsOffsetMilliseconds", xml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CanEditLyricsOffset", xml, StringComparison.Ordinal);
     }
 
     [Fact]

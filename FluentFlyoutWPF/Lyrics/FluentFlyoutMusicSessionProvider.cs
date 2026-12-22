@@ -49,13 +49,7 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
     /// <summary>最近一次采样得到的会话 Id，供诊断与 seek 使用。</summary>
     public string? LastSessionId { get; private set; }
 
-    /// <summary>
-    /// 最近一次采样得到的曲目。没有播放内容时为 <c>null</c>。
-    ///
-    /// 暴露出来是为了让装配层能拿到「当前是哪首歌」——
-    /// 单曲偏移的存取需要完整的 <see cref="TrackInfo"/> 做定位键，
-    /// 而帧里只有标题文本。
-    /// </summary>
+    /// <summary>最近一次成功采样的曲目，供曲长诊断使用。</summary>
     public TrackInfo? LastTrack { get; private set; }
 
     /// <summary>
@@ -122,7 +116,8 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         }
 
         var sessionId = session.Id ?? string.Empty;
-        if (!string.Equals(LastSessionId, sessionId, StringComparison.Ordinal))
+        var sessionChanged = !string.Equals(LastSessionId, sessionId, StringComparison.Ordinal);
+        if (sessionChanged)
         {
             // 换会话时清空策略状态，否则会拿上一个播放器的时间轴做漂移校正。
             _timelineRegistry.Reset();
@@ -132,8 +127,12 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         var properties = TryGetMediaProperties(control);
         if (properties is null)
         {
-            LastTrack = null;
-            return Task.FromResult(new PlaybackSnapshot(false, TimeSpan.Zero, Track: null));
+            if (sessionChanged) LastTrack = null;
+
+            return Task.FromResult(new PlaybackSnapshot(false, TimeSpan.Zero, Track: null)
+            {
+                IsMetadataUnavailable = !sessionChanged
+            });
         }
 
         var playback = TryGetPlaybackInfo(control);

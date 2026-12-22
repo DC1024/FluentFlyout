@@ -29,6 +29,9 @@ public sealed class LyricDocument
 
     public IReadOnlyList<LyricLine> Lines { get; }
 
+    // 最后一条可见歌词的结束位置，仅用于滚动，不参与曲终循环判断。
+    internal TimeSpan? FinalLineEnd { get; init; }
+
     /// <summary>
     /// Retained only so existing serialized lyric documents remain readable.
     /// The resolution pipeline does not use this value for selection.

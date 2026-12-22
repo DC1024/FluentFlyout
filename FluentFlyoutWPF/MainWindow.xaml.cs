@@ -1541,7 +1541,7 @@ public partial class MainWindow : MicaWindow
             if (lyricsService is not null)
             {
                 lyricsService.FrameReady -= OnLyricFrameReady;
-                lyricsService.CurrentTrackChanged -= OnLyricCurrentTrackChanged;
+                lyricsService.CurrentOffsetChanged -= OnLyricCurrentOffsetChanged;
                 lyricsService.DocumentChanged -= OnLyricDocumentChanged;
                 lyricsService.Dispose();
                 lyricsService = null;
@@ -1973,33 +1973,15 @@ public partial class MainWindow : MicaWindow
 
         lyricsService = new LyricsService(GetActiveMediaSession, Dispatcher);
         lyricsService.FrameReady += OnLyricFrameReady;
-        lyricsService.CurrentTrackChanged += OnLyricCurrentTrackChanged;
+        lyricsService.CurrentOffsetChanged += OnLyricCurrentOffsetChanged;
         lyricsService.DocumentChanged += OnLyricDocumentChanged;
         Logger.Info("Lyrics service created");
 
         return lyricsService;
     }
 
-    /// <summary>
-    /// 换歌了：把设置界面上的「当前歌曲偏移」刷成新曲目的已存值。
-    /// </summary>
-    /// <remarks>
-    /// 不刷的话滑块会一直停在上一次拖动的值，用户以为偏移还在生效，
-    /// 实际上歌词按的是另一条记录（或 0）。这是典型的「看起来能用但结果错」
-    /// ——比直接报错更难查。
-    /// </remarks>
-    private void OnLyricCurrentTrackChanged(object? sender, string? title)
+    private static void OnLyricCurrentOffsetChanged(int? offset)
     {
-        if (sender is not LyricsService service)
-        {
-            return;
-        }
-
-        var offset = service.GetCurrentOffsetMilliseconds();
-
-        // 直接写字段会触发 OnLyricsOffsetMillisecondsChanged，
-        // 又把它存回数据库——必须用 _initializing 之外的静默路径。
-        // 这里的做法是临时切到「正在同步」标志。
         SettingsManager.Current.SyncLyricsOffsetFromTrack(offset);
     }
 

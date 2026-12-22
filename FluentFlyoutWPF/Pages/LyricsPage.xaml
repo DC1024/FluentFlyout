@@ -179,7 +179,7 @@
                 </ui:CardControl.Header>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="{Binding LyricsOffsetText}" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0.7" />
-                    <ui:NumberBox Value="{Binding LyricsOffsetMilliseconds, Mode=TwoWay}" MinWidth="120"
+                    <ui:NumberBox IsEnabled="{Binding CanEditLyricsOffset}" Value="{Binding LyricsOffsetMilliseconds, Mode=TwoWay}" MinWidth="120"
                                   Minimum="-5000" Maximum="5000" SmallChange="100" LargeChange="500" SpinButtonPlacementMode="Compact" />
                 </StackPanel>
             </ui:CardControl>

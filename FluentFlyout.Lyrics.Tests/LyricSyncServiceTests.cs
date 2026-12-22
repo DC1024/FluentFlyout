@@ -6,8 +6,12 @@
 // 本仓库整体按 GPL-3.0-or-later 分发。
 
 using FluentFlyout.Lyrics.Abstractions;
+using FluentFlyout.Lyrics.Database;
+using FluentFlyout.Lyrics.Frames;
+using FluentFlyout.Lyrics.Layout;
 using FluentFlyout.Lyrics.Models;
 using FluentFlyout.Lyrics.Services;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace FluentFlyout.Lyrics.Tests;
@@ -21,6 +25,112 @@ public sealed class LyricSyncServiceTests
     /// LocalMediaIndexTests 与本文件的用例先后在 1 秒预算内超时，因此统一放宽到 10 秒。
     /// </summary>
     private static readonly TimeSpan SignalTimeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task SameTitleSwitchWritesOnlyTheNewArtistEvenWhenDisplayFrameIsSuppressed()
+    {
+        var alice = CreateTrack("Home") with { Artist = "Alice" };
+        var bob = alice with { Artist = "Bob" };
+        var clock = new ManualTimeProvider();
+        var current = alice;
+        using var service = new LyricSyncService(
+            new ImmediateCoordinator(CreateResolved("same", "Identical lyric")),
+            metadataStabilizationDelay: TimeSpan.Zero);
+        using var pump = new LyricFramePumpCore(
+            () => new PlaybackSnapshot(true, TimeSpan.Zero, current), service, timeProvider: clock);
+        using var database = new OffsetDatabase();
+        using var store = database.Open();
+        Assert.True((await store.SetOffsetAsync(alice, "Test", 200)).IsSaved);
+        var displayed = new List<int?>();
+        service.OffsetTargetChanged += () => displayed.Add(service.CurrentOffsetTarget is { } target
+            ? store.GetOffsetMilliseconds(target.Track, target.Source)
+            : null);
+
+        pump.Start();
+        Assert.NotNull(await pump.TickAsync());
+        current = bob;
+        clock.AdvanceMilliseconds(40);
+        Assert.Null(await pump.TickAsync());
+        Assert.Equal(new int?[] { 200, 0 }, displayed);
+        var (track, source) = service.CurrentOffsetTarget!.Value;
+        Assert.True((await store.SetOffsetAsync(track, source, 800)).IsSaved);
+
+        using var reopened = database.Open();
+        Assert.Equal(200, reopened.GetOffsetMilliseconds(alice, "Test"));
+        Assert.Equal(800, reopened.GetOffsetMilliseconds(bob, "Test"));
+        pump.Stop();
+        Assert.Null(service.CurrentOffsetTarget);
+        Assert.Null(displayed[^1]);
+    }
+
+    [Fact]
+    public async Task AsyncResolutionRefreshesSavedOffsetOnceAndFollowsSourceAndDuration()
+    {
+        var coordinator = new LateFailureCoordinator();
+        using var service = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var track = CreateTrack();
+        var snapshot = new PlaybackSnapshot(true, TimeSpan.Zero, track);
+        using var database = new OffsetDatabase();
+        using var store = database.Open();
+        Assert.True((await store.SetOffsetAsync(track, "Test", 600)).IsSaved);
+        Assert.True((await store.SetOffsetAsync(track, "Other", 300)).IsSaved);
+        var displayed = new List<int?>();
+        service.OffsetTargetChanged += () => displayed.Add(service.CurrentOffsetTarget is { } target
+            ? store.GetOffsetMilliseconds(target.Track, target.Source)
+            : null);
+
+        await service.GetDisplayFrameAsync(snapshot);
+        Assert.Null(service.CurrentOffsetTarget);
+        var resolved = CreateResolved("first", "Same text");
+        coordinator.Result.SetResult(LyricResolutionResult.FromLyrics(resolved));
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
+        await service.GetDisplayFrameAsync(snapshot);
+        await service.GetDisplayFrameAsync(snapshot);
+        Assert.Equal(new int?[] { 600 }, displayed);
+
+        var other = new ResolvedLyrics(resolved.Content, new LyricProviderId("Other"), "second",
+            resolved.Acquisition, resolved.Diagnostics);
+        Assert.True(service.TryApplyResolvedLyrics(track, other));
+        await service.GetDisplayFrameAsync(snapshot);
+        var longer = track with { Duration = track.Duration + TimeSpan.FromSeconds(8) };
+        await service.GetDisplayFrameAsync(snapshot with { Track = longer });
+        await service.GetDisplayFrameAsync(snapshot with { Track = null });
+        Assert.Equal(new int?[] { 600, 300, 0, null }, displayed);
+    }
+
+    private sealed class OffsetDatabase : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
+        private string FilePath => Path.Combine(_directory.FullName, "offsets.db");
+
+        public TrackLyricOffsetStore Open() => new(() => new UserDataDbContext(FilePath));
+
+        public void Dispose()
+        {
+            using var connection = new SqliteConnection($"Data Source={FilePath}");
+            SqliteConnection.ClearPool(connection);
+            _directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SessionLossCancelsAnInFlightSearch()
+    {
+        var coordinator = new BlockingCoordinator();
+        using var service = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var clock = new ManualTimeProvider();
+        var snapshot = new PlaybackSnapshot(true, TimeSpan.Zero, CreateTrack());
+        using var pump = new LyricFramePumpCore(() => snapshot, service, timeProvider: clock);
+        pump.Start();
+        await pump.TickAsync();
+        await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
+
+        snapshot = snapshot with { Track = null };
+        clock.AdvanceMilliseconds(40);
+        await pump.TickAsync();
+        await coordinator.SearchCancelled.Task.WaitAsync(SignalTimeout);
+        Assert.Equal(LyricAcquisitionKind.Unknown, service.CurrentLyricAcquisition);
+    }
 
     [Fact]
     public async Task RetriesTransientFailureAfterTwoSecondsAndPublishesRecoveredLyrics()
@@ -339,6 +449,44 @@ public sealed class LyricSyncServiceTests
         public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
         public void Dispose() => IsDisposed = true;
         public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+    }
+
+    [Fact]
+    public async Task FinalLineScrollUsesSourceDurationAndFollowsPauseAndSeek()
+    {
+        var resolved = CreateResolvedWithEnd(TimeSpan.FromSeconds(180), lastLineSeconds: 170);
+        using var service = new LyricSyncService(new ImmediateCoordinator(resolved),
+            metadataStabilizationDelay: TimeSpan.Zero);
+        var snapshot = new PlaybackSnapshot(true, TimeSpan.FromSeconds(175), CreateTrack());
+
+        var frame = await service.GetDisplayFrameAsync(snapshot);
+        Assert.Equal(1, frame.CurrentLineIndex);
+        Assert.Equal(0.5, frame.LineProgress);
+        var scroll = ScrollGeometry.Create(frame.LineProgress, 400, 150, 0);
+        Assert.True(scroll.NeedsScroll);
+        Assert.Equal(-scroll.ScrollDistance / 2, scroll.OffsetX);
+        Assert.False(ScrollGeometry.Create(frame.LineProgress, 100, 150, 0).NeedsScroll);
+        Assert.Equal(frame, await service.GetDisplayFrameAsync(snapshot with { IsPlaying = false }));
+        Assert.Equal(0, (await service.GetDisplayFrameAsync(snapshot with { Position = TimeSpan.FromSeconds(170) })).LineProgress);
+        Assert.Equal(1, (await service.GetDisplayFrameAsync(snapshot with { Position = TimeSpan.FromSeconds(181) })).LineProgress);
+    }
+
+    [Theory]
+    [InlineData(14, 12, 30, 0.25)] // 行结束时间优先
+    [InlineData(0, 12, 30, 0.5)]  // 末音节
+    [InlineData(0, 0, 20, 0.1)]   // 播放器曲长
+    [InlineData(0, 0, 0, 0.2)]    // 未知曲长
+    [InlineData(10, 0, 8, 0.2)]   // 零长度行与无效曲长
+    public async Task SingleLineScrollUsesBestAvailableTiming(int end, int wordEnd, int duration, double expected)
+    {
+        var start = TimeSpan.FromSeconds(10);
+        var line = new ParsedLyricLine(start, end > 0 ? TimeSpan.FromSeconds(end) : null, "Only line",
+            segments: wordEnd > 0 ? [new ParsedLyricSegment(start, TimeSpan.FromSeconds(wordEnd), "Only line")] : null);
+        using var service = new LyricSyncService(new ImmediateCoordinator(CreateResolved("one", line)),
+            metadataStabilizationDelay: TimeSpan.Zero);
+        var track = CreateTrack(duration: TimeSpan.FromSeconds(duration));
+        var frame = await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.FromSeconds(11), track));
+        Assert.Equal(expected, frame.LineProgress, 6);
     }
 
     [Fact]
