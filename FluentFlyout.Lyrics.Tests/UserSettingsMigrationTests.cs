@@ -231,6 +231,29 @@ public class UserSettingsMigrationTests
     }
 
     [Fact]
+    public async Task DisablingAllOnlineChannelsDisablesAutomaticAndCustomSearches()
+    {
+        var options = LyricSearchOptions.FromSettings(new UserSettings
+        {
+            LyricsQqMusicEnabled = false,
+            LyricsQqMusicV2Enabled = false,
+            LyricsKugouEnabled = false,
+            LyricsNeteaseEnabled = false,
+            LyricsLrcLibEnabled = false,
+        });
+        using var directory = new TemporarySettingsDirectory();
+        using var cache = new SqliteLyricCache(directory.Path);
+        using var coordinator = options.CreateCoordinator(cache);
+        Assert.Empty(coordinator.ProviderTrustOrder);
+        var track = new TrackInfo("test", "Test track", "Artist", "Album", "Test player", TimeSpan.Zero);
+        Assert.Null(await coordinator.ResolveAsync(track));
+
+        using var search = options.CreateSearch();
+        var report = await search.RunAsync(track, new LyricDiagnosticCustomQuery("Edited", "Artist", "Album"));
+        Assert.Empty(report.Providers);
+    }
+
+    [Fact]
     public void SearchSettingsClampScoresAndIsolateAutomaticMatches()
     {
         var settings = new UserSettings { LyricsMinimumScore = 110, LyricsPreferredScore = -5 };
