@@ -20,11 +20,8 @@
             MouseWheel="MainBorder_MouseWheel"
             ClipToBounds="True">
         <Grid>
-            <Image x:Name="BackgroundImage" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" Opacity="0.4">
-                <Image.Effect>
-                    <BlurEffect Radius="80" />
-                </Image.Effect>
-            </Image>
+            <!-- already blurred and faded by BitmapHelper.CreateBlurredBackground, so no BlurEffect here -->
+            <Image x:Name="BackgroundImage" Stretch="Fill" Opacity="0.5" IsHitTestVisible="False" FlowDirection="{Binding FlowDirection}"/>
             <Border Name="TopBorder" BorderThickness="0,1.25,0,0" CornerRadius="5" Margin="0,0,0,1.25">
                 <Grid Name="MainGrid" HorizontalAlignment="Left" VerticalAlignment="Center" RenderTransformOrigin="0,0.5">
                     <Grid.RenderTransform>
@@ -32,23 +29,30 @@
                     </Grid.RenderTransform>
                     <StackPanel Name="MainStackPanel" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Width="Auto" Margin="4,0,-100,0">
                         <Grid x:Name="SongImageBorder" Width="36" Height="36" Panel.ZIndex="2" >
-                            <Border x:Name="AlbumArtBorder" CornerRadius="5" ClipToBounds="True">
-                                <Border.Background>
-                                    <ImageBrush x:Name="SongImage" Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center" />
-                                </Border.Background>
-                            </Border>
-                            <ui:SymbolIcon Name="SongImagePlaceholder" Symbol="MusicNote220" FontSize="24" Filled="True" Foreground="{DynamicResource MicaWPF.Brushes.SystemAccentColorTertiary}" />
-                            <Image x:Name="MediaPlayerIconImage"
-                                   Width="12" Height="12"
-                                   HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                   Stretch="Uniform"
-                                   Panel.ZIndex="3"
-                                   Visibility="Collapsed"
-                                   RenderOptions.BitmapScalingMode="Fant">
-                                <Image.Clip>
-                                    <EllipseGeometry Center="6,6" RadiusX="6" RadiusY="6" />
-                                </Image.Clip>
-                            </Image>
+                            <!-- its own grid, so FantCover can put the cover and the player icon on whole pixels together: SetVerticalMode turns SongImageBorder -->
+                            <!-- left to right in RTL too, so the cover and player icon are not mirrored and the icon stays on its cutout -->
+                            <Grid x:Name="SongImageContent" FlowDirection="LeftToRight">
+                                <Border x:Name="AlbumArtBorder" Panel.ZIndex="2" CornerRadius="5" ClipToBounds="True">
+                                    <Border.Background>
+                                        <ImageBrush x:Name="SongImage" Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center" />
+                                    </Border.Background>
+                                    <Path x:Name="CoverProgressRing" Stroke="{DynamicResource MicaWPF.Brushes.SystemAccentColor}"
+                                          StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Fill="Transparent" Visibility="Collapsed" IsHitTestVisible="False" />
+                                </Border>
+                                <ui:SymbolIcon Name="SongImagePlaceholder" Panel.ZIndex="3" Symbol="MusicNote220" FontSize="24" Filled="True" Foreground="{DynamicResource MicaWPF.Brushes.SystemAccentColorTertiary}" />
+                                <Image x:Name="MediaPlayerIconImage"
+                                       Width="12" Height="12"
+                                       HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                       Stretch="Uniform"
+                                       Panel.ZIndex="4"
+                                       Visibility="Collapsed"
+                                       RenderOptions.BitmapScalingMode="Fant">
+                                    <Image.Clip>
+                                        <EllipseGeometry Center="6,6" RadiusX="6" RadiusY="6" />
+                                    </Image.Clip>
+                                </Image>
+                            </Grid>
                         </Grid>
 
                         <!--
@@ -63,18 +67,10 @@
                                     ToolTipService.Placement="RelativePoint"
                                     ToolTipService.VerticalOffset="-16">
                             <Canvas x:Name="SongTitleContainer" ClipToBounds="True" Height="19">
-                                <TextBlock x:Name="SongTitle" Text="" FontWeight="Normal">
-                                    <TextBlock.RenderTransform>
-                                        <TranslateTransform />
-                                    </TextBlock.RenderTransform>
-                                </TextBlock>
+                                <TextBlock x:Name="SongTitle" Text="" FontWeight="Normal" />
                             </Canvas>
                             <Canvas x:Name="SongArtistContainer" ClipToBounds="True" Margin="0,-1.5,0,0" Height="19">
-                                <TextBlock x:Name="SongArtist" Text="" FontWeight="Normal" Opacity="0.5">
-                                    <TextBlock.RenderTransform>
-                                        <TranslateTransform />
-                                    </TextBlock.RenderTransform>
-                                </TextBlock>
+                                <TextBlock x:Name="SongArtist" Text="" FontWeight="Normal" Opacity="0.5" />
                             </Canvas>
                         </StackPanel>
 
@@ -97,10 +93,15 @@
                     </StackPanel>
                 </Grid>
             </Border>
+            <Grid x:Name="BottomProgressContainer" Height="2" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False">
+                <Border x:Name="BottomProgressTrack" Background="#30FFFFFF" />
+                <Border x:Name="BottomProgressFill" Width="0" HorizontalAlignment="Left"
+                        Background="{DynamicResource MicaWPF.Brushes.SystemAccentColor}" />
+            </Grid>
             <Grid.ContextMenu>
                 <ContextMenu Style="{StaticResource UiContextMenu}" Opened="TaskbarContextMenu_Opened">
-                    <ui:MenuItem x:Name="ContextMenuSessionSwitcher" Header="Switch sessions">
-                        <ui:MenuItem Header="{DynamicResource ContextMenuSessionSwitcher}" IsEnabled="False" />
+                    <ui:MenuItem x:Name="ContextMenuSessionSwitcher" Header="{DynamicResource ContextMenuSessionSwitcher}">
+                        <ui:MenuItem IsEnabled="False" />
                     </ui:MenuItem>
                     <ui:MenuItem x:Name="ContextMenuMediaPlayer" Header="{DynamicResource OpenMediaPlayerText}" Click="ContextMenuMediaPlayer_Click">
                         <ui:MenuItem.Icon>

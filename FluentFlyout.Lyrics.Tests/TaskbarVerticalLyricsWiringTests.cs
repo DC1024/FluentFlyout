@@ -59,6 +59,46 @@ public sealed class TaskbarVerticalLyricsWiringTests
     private const string OversizeLine =
         "如果这场雨一直下到明天清晨我们是不是就能一直站在这里不分开而我还在等你说好的那句话就算全世界都安静下来";
 
+    [Theory]
+    [InlineData(true, VerticalAlignment.Bottom)]
+    [InlineData(false, VerticalAlignment.Top)]
+    public void WidgetProgressFollowsTaskbarEdgeAndPreservesLyrics(bool onLeft, VerticalAlignment edge)
+    {
+        RunOnStaThread(() =>
+        {
+            var previousMode = SettingsManager.Current.TaskbarWidgetSeekbarMode;
+            try
+            {
+                SettingsManager.Current.TaskbarWidgetSeekbarMode = 1;
+                var (control, panel) = CreateVerticalLyricsControl();
+                control.SetVerticalMode(true, onLeft);
+                control.UpdatePlaybackProgress(new(TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(2),
+                    TimeSpan.FromMinutes(2), DateTimeOffset.UtcNow, false));
+                var line = Assert.IsType<Grid>(control.FindName("BottomProgressContainer"));
+                var ring = Assert.IsType<System.Windows.Shapes.Path>(control.FindName("CoverProgressRing"));
+                Assert.Equal(edge, line.VerticalAlignment);
+                Assert.Equal(Visibility.Visible, line.Visibility);
+                Assert.Equal(Visibility.Collapsed, ring.Visibility);
+
+                SettingsManager.Current.TaskbarWidgetSeekbarMode = 2;
+                control.SetVerticalMode(false);
+                Assert.Equal(Visibility.Visible, ring.Visibility);
+                Assert.Equal(Visibility.Collapsed, line.Visibility);
+                Assert.Equal(Visibility.Visible, panel.Visibility);
+                Assert.Equal(Visibility.Collapsed, ((StackPanel)control.FindName("SongInfoStackPanel")).Visibility);
+                control.StopPlaybackProgress();
+                Assert.Equal(Visibility.Collapsed, ring.Visibility);
+                control.SetLyricsMode(false);
+                Assert.Equal(Visibility.Visible, ((StackPanel)control.FindName("SongInfoStackPanel")).Visibility);
+                return true;
+            }
+            finally
+            {
+                SettingsManager.Current.TaskbarWidgetSeekbarMode = previousMode;
+            }
+        });
+    }
+
     [Fact]
     public void VerticalLyricsModeWritesAvailableCrossSizeIntoPanelHeight()
     {

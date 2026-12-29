@@ -14,6 +14,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -118,6 +119,7 @@ public partial class TaskbarWindow : Window
     private string? _lastPositionedTargetKey;
 
     private IntPtr _lastTaskbarHandle;
+    private string? _lastAutomationMonitor;
     private bool _positionUpdateInProgress;
 
     /// <summary>
@@ -215,11 +217,25 @@ public partial class TaskbarWindow : Window
     /// </summary>
     private readonly record struct XamlProbeResult(bool Found, Rect Rect, AutomationElement? Element, long ElapsedMs);
 
+    private static readonly TimeSpan NormalUpdateInterval = TimeSpan.FromMilliseconds(1500); // slow auto-update for display changes
+    private static readonly TimeSpan RetryUpdateInterval = TimeSpan.FromMilliseconds(400);
+
     private GlobalSystemMediaTransportControlsSessionPlaybackStatus? _lastPlaybackStatus;
     private DispatcherTimer? _autoHideTimer;
 
     public TaskbarWindow()
     {
+        // Initialize WPF text services before the widget is parented to Explorer's taskbar.
+        // Otherwise opening its first context menu can enter TSF while the taskbar is handling input.
+        try
+        {
+            _ = InputMethod.Current.HandwritingState;
+        }
+        catch (COMException ex)
+        {
+            Logger.Warn(ex, "Failed to initialize text services before creating the taskbar widget");
+        }
+
         WindowHelper.SetNoActivate(this);
         InitializeComponent();
         WindowHelper.SetTopmost(this);
@@ -228,7 +244,7 @@ public partial class TaskbarWindow : Window
         DataContext = SettingsManager.Current;
 
         _timer = new DispatcherTimer();
-        _timer.Interval = TimeSpan.FromMilliseconds(1500); // slow auto-update for display changes
+        _timer.Interval = NormalUpdateInterval;
         _timer.Tick += (s, e) => UpdatePosition(RepositionReason.Timer);
         _timer.Start();
 
@@ -240,6 +256,22 @@ public partial class TaskbarWindow : Window
         base.OnSourceInitialized(e);
         HwndSource source = (HwndSource)PresentationSource.FromDependencyObject(this);
         source.AddHook(WindowProc);
+
+        // Don't wait for Loaded (it may be delayed after display changes): parent the widget to the taskbar right away.
+        EnsureTaskbarChildStyle(source.Handle);
+    }
+
+    private static bool ParentToTaskbar(IntPtr windowHandle, IntPtr taskbarHandle)
+    {
+        IntPtr previous = SetParent(windowHandle, taskbarHandle);
+        return previous != IntPtr.Zero || GetParent(windowHandle) == taskbarHandle;
+    }
+
+    private static void EnsureTaskbarChildStyle(IntPtr handle)
+    {
+        int style = GetWindowLong(handle, GWL_STYLE);
+        if ((style & WS_CHILD) == 0)
+            SetWindowLong(handle, GWL_STYLE, (style & ~WS_POPUP) | WS_CHILD);
     }
 
     private IntPtr WindowProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -290,7 +322,8 @@ public partial class TaskbarWindow : Window
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        SetupWindow();
+        if (!_isClosing && !MainWindow.DisplayChanging && !MainWindow.ExplorerRestarting)
+            SetupWindow();
         _mainWindow = (MainWindow)Application.Current.MainWindow;
         Widget.SetMainWindow(_mainWindow);
 
@@ -560,20 +593,22 @@ public partial class TaskbarWindow : Window
             //Background = _hitTestTransparent; // ensures that non-content areas also trigger MouseEnter event
 
             IntPtr taskbarHandle = GetSelectedTaskbarHandle(out bool isMainTaskbarSelected);
-            ResetTaskbarCachesIfHandleChanged(taskbarHandle);
+            ResetTaskbarCachesIfTaskbarChanged(taskbarHandle);
 
             // This prevents the window from trying to float above the taskbar as a separate entity
-            int style = GetWindowLong(taskbarWindowHandle, GWL_STYLE);
-            style = (style & ~WS_POPUP) | WS_CHILD;
-            SetWindowLong(taskbarWindowHandle, GWL_STYLE, style);
-
-            IntPtr previousParent = SetParent(taskbarWindowHandle, taskbarHandle); // if this window is created faster than the Taskbar is loaded, then taskbarHandle will be NULL.
+            EnsureTaskbarChildStyle(taskbarWindowHandle);
+            if (!IsWindow(taskbarHandle) || !ParentToTaskbar(taskbarWindowHandle, taskbarHandle))
+            {
+                _timer.Interval = RetryUpdateInterval;
+                ShowWindow(taskbarWindowHandle, 0 /*SW_HIDE*/);
+                return;
+            }
 
             // 开机早期 taskbarHandle 很可能是 0（窗口比任务栏先创建），
             // 这一行是唯一能在事后区分「挂上了 / 挂空了」的记录。
             Logger.Info(
                 $"Taskbar widget attached: taskbar=0x{taskbarHandle.ToInt64():X}, " +
-                $"main={isMainTaskbarSelected}, previousParent=0x{previousParent.ToInt64():X}");
+                $"main={isMainTaskbarSelected}");
 
             CalculateAndSetPosition(
                 taskbarHandle, taskbarWindowHandle, isMainTaskbarSelected, RepositionReason.Startup);
@@ -584,8 +619,36 @@ public partial class TaskbarWindow : Window
         }
     }
 
+    /// <summary>
+    /// Hides the widget and detaches it from the Explorer taskbar so closing it never
+    /// runs against a taskbar window that is being destroyed or rebuilt.
+    /// </summary>
+    internal void DetachFromTaskbar()
+    {
+        _isClosing = true;
+        _timer.Stop();
+        Widget.StopPlaybackProgress();
+
+        try
+        {
+            IntPtr handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero || !IsWindow(handle))
+                return;
+
+            ShowWindow(handle, 0 /*SW_HIDE*/);
+            Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn(ex, "Failed to hide Taskbar Widget before display change");
+        }
+    }
+
     private void UpdateWindowRegion(IntPtr windowHandle, params Rect[] rects)
     {
+        if (!IsWindow(windowHandle))
+            return;
+
         IntPtr rgn = CreateRectRgn(0, 0, 0, 0);
         foreach (var r in rects)
         {
@@ -680,11 +743,8 @@ on_error:
     {
         RecordReposition(reason);
 
-        if (_isClosing || MainWindow.ExplorerRestarting)
-        {
-            // Explorer is restarting -- do NOTHING
+        if (_isClosing || MainWindow.ExplorerRestarting || MainWindow.DisplayChanging)
             return;
-        }
 
         // Check premium status before allowing widget to be displayed
         if (!SettingsManager.Current.TaskbarWidgetEnabled || !SettingsManager.Current.IsPremiumUnlocked)
@@ -694,7 +754,12 @@ on_error:
         {
             var interop = new WindowInteropHelper(this);
             IntPtr taskbarHandle = GetSelectedTaskbarHandle(out bool isMainTaskbarSelected);
-            ResetTaskbarCachesIfHandleChanged(taskbarHandle);
+
+            // The taskbar is being rebuilt after a display change; touching it now can freeze Explorer.
+            if (taskbarHandle == IntPtr.Zero || !IsWindow(taskbarHandle))
+                return;
+
+            ResetTaskbarCachesIfTaskbarChanged(taskbarHandle);
 
             if (interop.Handle == IntPtr.Zero)
             {
@@ -725,13 +790,30 @@ on_error:
             // then we need to set the Taskbar as the Parent here.
             if (GetParent(interop.Handle) != taskbarHandle)
             {
-                SetParent(interop.Handle, taskbarHandle);
+                EnsureTaskbarChildStyle(interop.Handle);
+                if (ParentToTaskbar(interop.Handle, taskbarHandle))
+                {
+                    _timer.Interval = NormalUpdateInterval;
+                }
+                else
+                {
+                    // Explorer rejects the re-parenting (error 87) for several seconds after a display change.
+                    // Recreating the window doesn't help and only restarts the wait, so retry quickly with this one.
+                    _timer.Interval = RetryUpdateInterval;
+                    // don't leave an unparented widget visible at the screen's top-left
+                    ShowWindow(interop.Handle, 0);
+                    return;
+                }
             }
 
             if (taskbarHandle != IntPtr.Zero && interop.Handle != IntPtr.Zero)
             {
                 Dispatcher.BeginInvoke(() =>
                 {
+                    if (_isClosing || MainWindow.DisplayChanging || MainWindow.ExplorerRestarting ||
+                        !IsWindow(taskbarHandle) || !IsWindow(interop.Handle) || _lastTaskbarHandle != taskbarHandle)
+                        return;
+
                     CalculateAndSetPosition(taskbarHandle, interop.Handle, isMainTaskbarSelected, reason);
                 }, DispatcherPriority.Background);
             }
@@ -777,12 +859,14 @@ on_error:
             "on machines running UI mods (Nilesoft Shell / Windhawk). Check the lyric frame path first.");
     }
 
-    private void ResetTaskbarCachesIfHandleChanged(IntPtr taskbarHandle)
+    private void ResetTaskbarCachesIfTaskbarChanged(IntPtr taskbarHandle)
     {
-        if (_lastTaskbarHandle == taskbarHandle)
+        var selectedMonitor = _target?.DevicePath;
+        if (_lastTaskbarHandle == taskbarHandle && string.Equals(_lastAutomationMonitor, selectedMonitor, StringComparison.OrdinalIgnoreCase))
             return;
 
         _lastTaskbarHandle = taskbarHandle;
+        _lastAutomationMonitor = selectedMonitor;
         _trayHandle = IntPtr.Zero;
         _widgetElement = null;
         _trayElement = null;
@@ -870,7 +954,7 @@ on_error:
             double dpiScale = GetDpiForWindow(taskbarHandle) / 96.0;
 
             // Guard against invalid DPI (e.g. during explorer restart when handle is stale)
-            if (dpiScale <= 0)
+            if (dpiScale <= 0 || !IsWindow(taskbarHandle) || !IsWindow(taskbarWindowHandle))
             {
                 // 以前这里是静默 return。代价是：开机时若任务栏还没出现
                 // （GetDpiForWindow(0) 恒为 0），窗口既不定位也不留痕，
@@ -1044,13 +1128,14 @@ on_error:
         if (!SettingsManager.Current.TaskbarWidgetEnabled)
             return Rect.Empty;
 
-        Widget.SetVerticalMode(isVertical);
+        bool isTaskbarOnLeft = isVertical && IsTaskbarFlushLeft(taskbarHandle, taskbarRect);
+        Widget.SetVerticalMode(isVertical, isTaskbarOnLeft);
 
         // 竖排歌词的左右镜像必须在这里定：任务栏贴左侧时主列要贴屏幕边缘，
         // 而不是继续贴屏幕中间（真机反馈的「左侧方向不对」）。
         // 必须在 CalculateSize / MeasureDesiredWidth 之前写入——那两个方法
         // 会读面板长度，而长度由列数决定，列的位置由这个标志决定。
-        Widget.SetVerticalMirror(isVertical && IsTaskbarFlushLeft(taskbarHandle, taskbarRect));
+        Widget.SetVerticalMirror(isTaskbarOnLeft);
 
         int taskbarHeight = taskbarRect.Bottom - taskbarRect.Top;
         int taskbarWidth = taskbarRect.Right - taskbarRect.Left;
@@ -1592,9 +1677,12 @@ on_error:
 
     public void UpdateUi(string title, string artist, BitmapImage? icon, GlobalSystemMediaTransportControlsSessionPlaybackStatus? playbackStatus, GlobalSystemMediaTransportControlsSessionPlaybackControls? playbackControls = null, ImageSource? mediaPlayerIcon = null)
     {
+        if (_isClosing) return;
+
         // Check premium status - hide widget if not unlocked
         if ((!SettingsManager.Current.TaskbarWidgetEnabled || !SettingsManager.Current.IsPremiumUnlocked))
         {
+            Widget.StopPlaybackProgress();
             if (_timer.IsEnabled) // pause timer to save resources
                 _timer.Stop();
 
@@ -1671,6 +1759,13 @@ on_error:
         }
     }
 
+    internal bool WantsPlaybackProgress => !_isClosing && SettingsManager.Current is
+    {
+        TaskbarWidgetEnabled: true,
+        IsPremiumUnlocked: true,
+        TaskbarWidgetSeekbarMode: 1 or 2
+    };
+
     public void RefreshAppVolumeTooltip()
     {
         Widget.RefreshAppVolumeTooltip();
@@ -1741,12 +1836,14 @@ on_error:
                 {
                     // element became stale, reset cache
                     elementCache = null;
+                    _lastAppliedElementRects.Remove(elementName);
                     Logger.Warn("Taskbar XAML element became stale, resetting cache: " + elementName);
                     return (false, Rect.Empty);
                 }
                 catch (COMException ex)
                 {
                     elementCache = null;
+                    _lastAppliedElementRects.Remove(elementName);
                     Logger.Warn(ex, "COM error retrieving taskbar XAML element Rect: " + elementName);
                     return (false, Rect.Empty);
                 }
@@ -1763,6 +1860,7 @@ on_error:
                 if (!result.Found || result.Rect == Rect.Empty)
                 {
                     elementCache = null; // widget shown before but most likely disabled now
+                    _lastAppliedElementRects.Remove(elementName);
                     return (false, Rect.Empty);
                 }
 
@@ -1792,6 +1890,7 @@ on_error:
         catch (Exception ex)
         {
             elementCache = null; // reset cache on error
+            _lastAppliedElementRects.Remove(elementName);
             Logger.Error(ex, "Error retrieving taskbar XAML element Rect: " + elementName);
         }
 
@@ -1884,6 +1983,7 @@ on_error:
         _timer.Stop();
         _autoHideTimer?.Stop();
         _autoHideTimer = null;
+        Widget.StopPlaybackProgress();
         _widgetElement = null;
         _trayElement = null;
         _taskbarFrameElement = null;
