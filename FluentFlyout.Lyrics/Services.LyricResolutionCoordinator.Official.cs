@@ -54,11 +54,16 @@ public sealed partial class LyricResolutionCoordinator
             var directSelection = new LyricSourceSelection(
                 [provider], FormattableString.Invariant(
                     $"official-v2:{provider.Value}:{songId}|minScore={_minimumAcceptedMatchScore},prefScore={_immediateAcceptanceScore}"));
-            var fromCache = TryGetCachedLyrics(track, directSelection, out var lyrics, out _, includeManual: false);
+            var fromCache = TryGetCachedLyrics(track, directSelection, out var lyrics, out _,
+                includeManual: false, verifyDuration: false);
             if (!fromCache)
             {
                 await _cache.PrepareAsync(token);
-                var plan = new LyricSearchPlan(searchPlan.OriginalTrack with { SongId = songId }, searchPlan.Variants);
+                var plan = new LyricSearchPlan(searchPlan.OriginalTrack with { SongId = songId }, searchPlan.Variants)
+                {
+                    MinimumAcceptedMatchScore = searchPlan.MinimumAcceptedMatchScore,
+                    ImmediateAcceptanceScore = searchPlan.ImmediateAcceptanceScore
+                };
                 var outcome = await ResolveSourceWithTraceAsync(_sources[provider.Value], track, plan, requestId, token);
                 token.ThrowIfCancellationRequested();
                 lyrics = outcome.Lyrics;

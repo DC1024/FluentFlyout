@@ -155,7 +155,10 @@ public partial class MainWindow
             if (timeline is null || playback is null) return null;
             return new SeekbarTimeline(timeline.Position, timeline.MaxSeekTime, timeline.EndTime,
                 timeline.LastUpdatedTime, playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
-                timeline.StartTime);
+                timeline.StartTime)
+            {
+                ObservedAt = DateTimeOffset.UtcNow
+            };
         }
         catch (Exception ex) when (PlayerUnavailable(ex))
         {

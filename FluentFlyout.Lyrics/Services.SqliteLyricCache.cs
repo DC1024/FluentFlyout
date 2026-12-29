@@ -85,6 +85,11 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
             : new(false, "缓存文件写入失败，请检查用户数据目录和磁盘空间。");
     }
 
+    internal bool TryRefresh(TrackInfo track, string? context, ResolvedLyrics expected,
+        ResolvedLyrics replacement, CancellationToken cancellationToken) =>
+        PrepareStore(track, replacement, context, out var key, out var entry).IsSaved &&
+        _database.Store(key, entry, expected, cancellationToken);
+
     public bool ForgetManualSelection(TrackInfo track) =>
         TryCreateCacheKey(track.Title, track.Artist, LyricSourceSelection.ManualCacheContext, out var key)
         && _database.Remove(key);

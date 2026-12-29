@@ -33,7 +33,7 @@ internal static class LyricSearchStageExecutor
                 allCandidates.TryAdd(candidate.CandidateId, candidate);
             }
 
-            if (HasAdmittedCandidate(plan.OriginalTrack, stageCandidates, cancellationToken))
+            if (HasAdmittedCandidate(plan, stageCandidates, cancellationToken))
             {
                 return stageCandidates;
             }
@@ -56,14 +56,15 @@ internal static class LyricSearchStageExecutor
     }
 
     private static bool HasAdmittedCandidate(
-        TrackIdentity originalTrack,
+        LyricSearchPlan plan,
         IReadOnlyList<SourceTrackCandidate> candidates,
         CancellationToken cancellationToken)
     {
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (LyricIdentityEvaluator.Evaluate(originalTrack, candidate).IsAdmitted)
+            if (LyricIdentityEvaluator.Evaluate(plan.OriginalTrack, candidate,
+                plan.MinimumAcceptedMatchScore, plan.ImmediateAcceptanceScore).IsAdmitted)
             {
                 return true;
             }

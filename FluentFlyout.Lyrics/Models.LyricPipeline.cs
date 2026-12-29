@@ -122,6 +122,9 @@ public sealed record LyricSearchPlan
         Variants = variants;
     }
 
+    // Every provider uses the same thresholds for early stopping and final admission.
+    public int MinimumAcceptedMatchScore { get; init; } = Services.LyricMatchingPolicy.MinimumAcceptedMatchScore;
+    public int ImmediateAcceptanceScore { get; init; } = Services.LyricMatchingPolicy.ImmediateAcceptanceScore;
     public TrackIdentity OriginalTrack { get; }
     public IReadOnlyList<SearchQueryVariant> Variants { get; }
 }
