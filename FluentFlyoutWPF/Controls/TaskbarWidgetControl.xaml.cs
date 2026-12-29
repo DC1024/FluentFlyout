@@ -775,7 +775,7 @@ public partial class TaskbarWidgetControl : UserControl
 
     internal void UpdatePlaybackProgress(SeekbarTimeline progress)
     {
-        _progress = progress;
+        _progress = progress.WithFirstObservation(_progress);
         UpdateSeekbarPresentation();
         RefreshSeekbarProgress();
     }

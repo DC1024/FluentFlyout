@@ -193,6 +193,7 @@ public partial class MainWindow
     private void ApplyTimeline(SeekbarTimeline timeline)
     {
         _timelineRevision++;
+        timeline = timeline.WithFirstObservation(_lastTimeline);
         _lastTimeline = timeline;
         Seekbar.IsEnabled = timeline.CanSeek;
         if (_mediaSessionSupportsSeekbar != timeline.CanSeek)

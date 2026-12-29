@@ -169,7 +169,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             current.Diagnostics.All(pair => expected.Diagnostics.TryGetValue(pair.Key, out var value) && pair.Value == value);
     }
 
-    internal bool Remove(string key)
+    internal bool Remove(string key, bool isExplicitReset = false)
     {
         var cacheKey = key.ToUpperInvariant();
         lock (_gate)
@@ -185,10 +185,26 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 var connection = Open();
                 EnsureImported(connection);
 
+                using var transaction = connection.BeginTransaction();
                 using var command = connection.CreateCommand();
-                command.CommandText = "DELETE FROM cache_entry WHERE kind = $kind AND cache_key = $key";
+                command.Transaction = transaction;
                 BindKey(command, cacheKey);
+                if (isExplicitReset)
+                {
+                    // A deferred migration must respect deletions as well as new saves.
+                    // Store only the hashed key until that migration succeeds.
+                    command.CommandText = "SELECT 1 FROM legacy_import WHERE kind = $kind";
+                    if (command.ExecuteScalar() is null)
+                    {
+                        command.CommandText = CreateResetTable;
+                        command.ExecuteNonQuery();
+                        command.CommandText = "INSERT OR IGNORE INTO legacy_reset(cache_key) VALUES ($key)";
+                        command.ExecuteNonQuery();
+                    }
+                }
+                command.CommandText = "DELETE FROM cache_entry WHERE kind = $kind AND cache_key = $key";
                 command.ExecuteNonQuery();
+                transaction.Commit();
                 return true;
             }
             catch (Exception exception) when (IsStorageFailure(exception))
@@ -334,6 +350,9 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
         }
     }
 
+    private const string CreateResetTable =
+        "CREATE TABLE IF NOT EXISTS legacy_reset (cache_key TEXT PRIMARY KEY) WITHOUT ROWID";
+
     private void EnsureImported(SqliteConnection connection, CancellationToken cancellationToken = default)
     {
         if (_ready)
@@ -351,7 +370,12 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 // A previous launch may have saved choices while the old file was
                 // damaged. Preserve those rows on retry. Within a V1 file the last
                 // binding for a song still wins.
-                command.CommandText = "SELECT cache_key FROM cache_entry WHERE kind = $kind";
+                command.CommandText = CreateResetTable;
+                command.ExecuteNonQuery();
+                command.CommandText = """
+                    SELECT cache_key FROM cache_entry WHERE kind = $kind
+                    UNION ALL SELECT cache_key FROM legacy_reset
+                    """;
                 var existing = new HashSet<string>(StringComparer.Ordinal);
                 using (var reader = command.ExecuteReader())
                 {
@@ -375,7 +399,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             transaction.Commit();
             Volatile.Write(ref _ready, true);
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
             // Rollback has already discarded partial imports. Leave the marker absent
             // for the next launch, but keep the independent SQLite database usable now.
@@ -388,6 +412,12 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
     {
         using var command = transaction.Connection!.CreateCommand();
         command.Transaction = transaction;
+        if (kind == ResolvedKind)
+        {
+            // Removing pending resets and committing the import must be atomic.
+            command.CommandText = "DROP TABLE IF EXISTS legacy_reset";
+            command.ExecuteNonQuery();
+        }
         command.CommandText = "INSERT OR IGNORE INTO legacy_import(kind) VALUES ($kind)";
         command.Parameters.AddWithValue("$kind", kind);
         command.ExecuteNonQuery();
