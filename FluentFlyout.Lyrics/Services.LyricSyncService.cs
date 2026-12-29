@@ -528,8 +528,8 @@ public sealed class LyricSyncService : IDisposable
                 ReferenceEquals(_searchCts, cts) &&
                 _currentTrackId == trackId)
             {
-                // A confirmed official match already identifies the recording independently of the timeline duration.
-                _durationCorrectionConsumed |= result.Path == LyricMatchPath.OfficialDirect;
+                // A confirmed identifier or an explicit user choice takes precedence over timeline corrections.
+                _durationCorrectionConsumed |= result.Path is LyricMatchPath.OfficialDirect or LyricMatchPath.RememberedSelection;
                 _currentDocument = document;
                 PublishTrackEndEstimate(ResolveTrackEndEstimate(resolved));
                 _currentDocumentHasTranslation = document.Lines.Any(
