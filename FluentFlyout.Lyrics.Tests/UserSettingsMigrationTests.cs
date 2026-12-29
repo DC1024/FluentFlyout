@@ -3,6 +3,9 @@
 //
 // 本文件为本仓库新增，不源自 TaskbarLyrics。
 
+using FluentFlyout.Lyrics.Adapter;
+using FluentFlyout.Lyrics.Models;
+using FluentFlyout.Lyrics.Services;
 using FluentFlyoutWPF.ViewModels;
 using System.Xml.Serialization;
 using Xunit;
@@ -145,6 +148,16 @@ public class UserSettingsMigrationTests
         // 默认必须是「关」：歌词会抢任务栏空间并引入网络请求，
         // 老用户升级后不该发现任务栏突然变了样。
         Assert.False(settings.LyricsEnabled);
+        Assert.Equal(0, settings.TaskbarWidgetSeekbarMode);
+        Assert.Equal(0, settings.LockKeysPosition);
+        Assert.True(settings.MediaVolumeFlyoutKeyboardHookEnabled);
+        Assert.Equal(80, settings.LyricsMinimumScore);
+        Assert.Equal(95, settings.LyricsPreferredScore);
+        var options = LyricSearchOptions.FromSettings(settings);
+        Assert.Null(options.CacheContext);
+        using var cache = new SqliteLyricCache(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        using var coordinator = options.CreateCoordinator(cache);
+        Assert.Equal(KnownLyricProviders.OnlineTrustOrder, coordinator.ProviderTrustOrder);
 
         // 表现类默认值取「常见偏好」，不是 false——
         // 用户开了歌词却没逐字高亮会觉得「没生效」。
@@ -171,6 +184,15 @@ public class UserSettingsMigrationTests
         {
             LyricsEnabled = true,
             LyricsFontSize = 17,
+            LyricsQqMusicEnabled = false,
+            LyricsNeteaseEnabled = false,
+            LyricsKugouEnabled = false,
+            LyricsLrcLibEnabled = false,
+            LyricsMinimumScore = 77,
+            LyricsPreferredScore = 93,
+            TaskbarWidgetSeekbarMode = 2,
+            LockKeysPosition = 5,
+            MediaVolumeFlyoutKeyboardHookEnabled = false,
             LyricsShowTranslation = false,
             LyricsWordScanEnabled = false,
             LyricsSingleLine = true,
@@ -188,6 +210,16 @@ public class UserSettingsMigrationTests
 
         Assert.True(restored.LyricsEnabled);
         Assert.Equal(17, restored.LyricsFontSize);
+        Assert.Equal(2, restored.TaskbarWidgetSeekbarMode);
+        Assert.Equal(5, restored.LockKeysPosition);
+        Assert.False(restored.MediaVolumeFlyoutKeyboardHookEnabled);
+        var options = LyricSearchOptions.FromSettings(restored);
+        Assert.Equal(77, options.Minimum);
+        Assert.Equal(93, options.Preferred);
+        Assert.NotNull(options.CacheContext);
+        using var cache = new SqliteLyricCache(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        using var coordinator = options.CreateCoordinator(cache);
+        Assert.Equal(KnownLyricProviders.QQMusicV2, Assert.Single(coordinator.ProviderTrustOrder));
         Assert.False(restored.LyricsShowTranslation);
         Assert.False(restored.LyricsWordScanEnabled);
 
@@ -196,6 +228,22 @@ public class UserSettingsMigrationTests
         Assert.True(restored.LyricsSingleLine);
         Assert.Equal("#FF5722", restored.LyricsColor);
         Assert.Equal(2, restored.LyricsAlignment);
+    }
+
+    [Fact]
+    public void SearchSettingsClampScoresAndIsolateAutomaticMatches()
+    {
+        var settings = new UserSettings { LyricsMinimumScore = 110, LyricsPreferredScore = -5 };
+        Assert.Equal(95, settings.LyricsMinimumScore);
+        Assert.Equal(95, settings.LyricsPreferredScore);
+        settings.LyricsMinimumScore = 0;
+        settings.LyricsPreferredScore = 200;
+        Assert.Equal(30, settings.LyricsMinimumScore);
+        Assert.Equal(100, settings.LyricsPreferredScore);
+        var options = LyricSearchOptions.FromSettings(settings);
+        Assert.NotEqual(options.CacheContext, (options with { Minimum = 31 }).CacheContext);
+        Assert.NotEqual(options.CacheContext, (options with { Preferred = 99 }).CacheContext);
+        Assert.NotEqual(options.CacheContext, (options with { QqMusicV2 = false }).CacheContext);
     }
 
     [Fact]

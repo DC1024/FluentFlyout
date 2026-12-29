@@ -6,6 +6,7 @@ using FluentFlyout.Classes;
 using FluentFlyout.Classes.Settings;
 using FluentFlyout.Classes.Utils;
 using FluentFlyout.Controls;
+using FluentFlyout.Lyrics.Services;
 using FluentFlyoutWPF.Classes;
 using FluentFlyoutWPF.Models;
 using FluentFlyoutWPF.Windows;
@@ -635,6 +636,42 @@ public partial class UserSettings : ObservableObject
     [ObservableProperty]
     public partial bool LyricsEnabled { get; set; }
 
+    private int _lyricsMinimumScore = LyricMatchingPolicy.MinimumAcceptedMatchScore;
+    private int _lyricsPreferredScore = LyricMatchingPolicy.ImmediateAcceptanceScore;
+
+    public int LyricsMinimumScore
+    {
+        get => _lyricsMinimumScore;
+        set
+        {
+            if (SetProperty(ref _lyricsMinimumScore, LyricMatchingPolicy.NormalizeMinimumAcceptedMatchScore(value)) &&
+                _lyricsPreferredScore < _lyricsMinimumScore)
+                LyricsPreferredScore = _lyricsMinimumScore;
+        }
+    }
+
+    public int LyricsPreferredScore
+    {
+        get => _lyricsPreferredScore;
+        set => SetProperty(ref _lyricsPreferredScore,
+            LyricMatchingPolicy.NormalizeImmediateAcceptanceScore(value, _lyricsMinimumScore));
+    }
+
+    [ObservableProperty]
+    public partial bool LyricsQqMusicEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool LyricsQqMusicV2Enabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool LyricsKugouEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool LyricsNeteaseEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool LyricsLrcLibEnabled { get; set; }
+
     /// <summary>
     /// 歌词字号（DIP）。实际值会被任务栏高度压缩，见 <c>LyricsPanelMetrics.Create</c>。
     /// </summary>
@@ -1046,6 +1083,11 @@ public partial class UserSettings : ObservableObject
         TaskbarWidgetScrollingTextLoopForever = false;
         TaskbarVisualizerEnabled = false;
         LyricsEnabled = false;
+        LyricsQqMusicEnabled = true;
+        LyricsQqMusicV2Enabled = true;
+        LyricsKugouEnabled = true;
+        LyricsNeteaseEnabled = true;
+        LyricsLrcLibEnabled = true;
         LyricsFontSize = 13;
         LyricsShowTranslation = true;
         LyricsWordScanEnabled = true;

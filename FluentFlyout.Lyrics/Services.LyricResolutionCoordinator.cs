@@ -12,7 +12,7 @@ using FluentFlyout.Lyrics.Utilities;
 
 namespace FluentFlyout.Lyrics.Services;
 
-public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
+public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordinator
 {
     private const string NormalizationVersion = "2";
 
@@ -29,6 +29,8 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
     private readonly ILyricResolutionTraceSink? _traceSink;
     private readonly bool _completeAllSourcesForTrace;
     private readonly TimeSpan _sourceTimeout;
+    private readonly int _minimumAcceptedMatchScore;
+    private readonly int _immediateAcceptanceScore;
     private readonly SemaphoreSlim _localGate = new(1, 1);
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private int _activeOperations;
@@ -50,7 +52,10 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         ILyricResolutionTraceSink? traceSink = null,
         bool completeAllSourcesForTrace = false,
         IResolvedLyricCache? resolvedLyricCache = null,
-        Func<TrackInfo, LyricSourceSelection>? sourceSelectionResolver = null)
+        Func<TrackInfo, LyricSourceSelection>? sourceSelectionResolver = null,
+        int minimumAcceptedMatchScore = LyricMatchingPolicy.MinimumAcceptedMatchScore,
+        int immediateAcceptanceScore = LyricMatchingPolicy.ImmediateAcceptanceScore,
+        Func<TrackInfo, CancellationToken, Task<OfficialTrackIdentity?>>? officialSongIdReader = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(decoders);
@@ -87,6 +92,10 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         _completeAllSourcesForTrace = completeAllSourcesForTrace;
         _trustPolicy = trustPolicy ?? LyricProviderTrustPolicy.CreateDefault(sourceArray.Select(source => source.ProviderId));
         _sourceSelectionResolver = sourceSelectionResolver;
+        _officialSongIdReader = officialSongIdReader;
+        (_minimumAcceptedMatchScore, _immediateAcceptanceScore) = LyricMatchingPolicy.NormalizeScoreThresholds(
+            minimumAcceptedMatchScore,
+            immediateAcceptanceScore);
         _sourceTimeout = sourceTimeout ?? LyricMatchingPolicy.OnlineSourceTimeout;
         if (_sourceTimeout <= TimeSpan.Zero)
         {
@@ -120,6 +129,10 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         {
             var token = linkedCancellation.Token;
             var selection = _sourceSelectionResolver?.Invoke(track) ?? new LyricSourceSelection(_trustPolicy.Order, null);
+            if (selection.PreferOfficialDirect is not null)
+            {
+                selection = selection with { CacheContext = $"{selection.CacheContext}|keyword-v1" };
+            }
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(track.Title) ||
                 string.Equals(track.Title, "Unknown Title", StringComparison.OrdinalIgnoreCase))
@@ -128,11 +141,24 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
                 return LyricResolutionResult.FromLyrics(null);
             }
 
-            if (TryGetCachedLyrics(track, selection, out var cachedLyrics, out var cacheContext))
+            if (_resolvedLyricCache is not null)
+            {
+                await _resolvedLyricCache.PrepareAsync(token);
+            }
+
+            var directFirst = selection.PreferOfficialDirect == true && _officialSongIdReader is not null &&
+                !_completeAllSourcesForTrace;
+            if (TryGetCachedLyrics(track, selection, out var cachedLyrics, out var cacheContext,
+                includeAutomatic: !directFirst))
             {
                 cachedLyrics = await RefreshCachedQqLyricsAsync(track, cachedLyrics!, cacheContext, token);
                 LogSelection(requestId, cachedLyrics);
-                return LyricResolutionResult.FromLyrics(cachedLyrics);
+                return LyricResolutionResult.FromLyrics(cachedLyrics) with
+                {
+                    RequestId = requestId,
+                    Path = cacheContext == LyricSourceSelection.ManualCacheContext
+                        ? LyricMatchPath.RememberedSelection : LyricMatchPath.KeywordSearch
+                };
             }
 
             var mapping = _mappingResolver.Resolve(track);
@@ -140,7 +166,8 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             {
                 Title = mapping.Title,
                 Artist = mapping.Artist,
-                Album = string.IsNullOrWhiteSpace(mapping.Album) ? track.Album : mapping.Album
+                Album = string.IsNullOrWhiteSpace(mapping.Album) ? track.Album : mapping.Album,
+                SongId = selection.PreferOfficialDirect is null ? track.SongId : null
             };
             var searchPlan = LyricSearchPlanner.CreatePlan(TrackIdentity.FromTrackInfo(mappedTrack));
             Trace(sink => sink.RequestPrepared(new LyricResolutionRequestTrace(
@@ -154,12 +181,13 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             {
                 var pureMusic = CreateMappedPureMusic(mappedTrack);
                 LogSelection(requestId, pureMusic);
-                return LyricResolutionResult.FromLyrics(pureMusic);
+                return LyricResolutionResult.FromLyrics(pureMusic) with { RequestId = requestId, Path = LyricMatchPath.SongMapping };
             }
 
             if (!string.IsNullOrWhiteSpace(mapping.PreferredProvider) &&
                 selection.Order.Any(provider => string.Equals(provider.Value, mapping.PreferredProvider, StringComparison.OrdinalIgnoreCase)))
             {
+                await _cache.PrepareAsync(token);
                 var preferred = await ResolvePreferredAsync(
                     mappedTrack,
                     searchPlan,
@@ -168,20 +196,65 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
                     token);
                 TryStoreAutomaticResolution(track, preferred.Lyrics, selection);
                 LogSelection(requestId, preferred.Lyrics);
-                return preferred;
+                return preferred with { RequestId = requestId, Path = LyricMatchPath.SongMapping };
             }
 
             var local = await ResolveLocalAsync(mappedTrack, token);
             if (local is not null)
             {
                 LogSelection(requestId, local);
-                return LyricResolutionResult.FromLyrics(local);
+                return LyricResolutionResult.FromLyrics(local) with { RequestId = requestId, Path = LyricMatchPath.LocalFile };
             }
 
+            OfficialTrackIdentity? identity = null;
+            var fallback = OfficialLyricFallbackReason.None;
+            if (directFirst)
+            {
+                if (mappedTrack.Title == track.Title && mappedTrack.Artist == track.Artist && mappedTrack.Album == track.Album)
+                {
+                    var (official, reason, attemptedIdentity) = await TryResolveOfficialAsync(track, searchPlan, selection, requestId, token);
+                    identity = attemptedIdentity;
+                    if (official is not null)
+                    {
+                        LogSelection(requestId, official);
+                        return LyricResolutionResult.FromLyrics(official) with
+                        {
+                            Path = LyricMatchPath.OfficialDirect,
+                            OfficialIdentity = identity,
+                            RequestId = requestId
+                        };
+                    }
+                    fallback = reason;
+                }
+
+                if (TryGetCachedLyrics(track, selection, out cachedLyrics, out cacheContext, includeManual: false))
+                {
+                    cachedLyrics = await RefreshCachedQqLyricsAsync(track, cachedLyrics!, cacheContext, token);
+                    LogSelection(requestId, cachedLyrics);
+                    return LyricResolutionResult.FromLyrics(cachedLyrics) with
+                    {
+                        RequestId = requestId,
+                        Path = LyricMatchPath.KeywordSearch,
+                        OfficialIdentity = identity,
+                        OfficialFallbackReason = fallback
+                    };
+                }
+            }
+
+            if (selection.Order.Count > 0)
+            {
+                await _cache.PrepareAsync(token);
+            }
             var online = await ResolveOnlineAsync(mappedTrack, searchPlan, requestId, selection.Order, token);
             TryStoreAutomaticResolution(track, online.Lyrics, selection);
             LogSelection(requestId, online.Lyrics);
-            return online;
+            return online with
+            {
+                RequestId = requestId,
+                Path = selection.Order.Count > 0 ? LyricMatchPath.KeywordSearch : LyricMatchPath.None,
+                OfficialIdentity = identity,
+                OfficialFallbackReason = fallback
+            };
         }
         catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -203,7 +276,9 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         TrackInfo track,
         LyricSourceSelection selection,
         out ResolvedLyrics? resolvedLyrics,
-        out string? cacheContext)
+        out string? cacheContext,
+        bool includeAutomatic = true,
+        bool includeManual = true)
     {
         resolvedLyrics = null;
         cacheContext = selection.CacheContext;
@@ -214,12 +289,17 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
 
         try
         {
-            if (_resolvedLyricCache is IContextualResolvedLyricCache manualCache &&
+            if (includeManual && _resolvedLyricCache is IContextualResolvedLyricCache manualCache &&
                 manualCache.TryGet(track, LyricSourceSelection.ManualCacheContext, out resolvedLyrics) &&
                 resolvedLyrics is not null)
             {
                 cacheContext = LyricSourceSelection.ManualCacheContext;
                 return true;
+            }
+
+            if (!includeAutomatic)
+            {
+                return false;
             }
 
             var found = selection.CacheContext is null
@@ -267,7 +347,8 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             }
             return refreshed;
         }
-        catch (Exception exception) when (exception is HttpRequestException or QqMusicApiException or FormatException or ArgumentException)
+        catch (Exception exception) when (exception is HttpRequestException or QqMusicApiException or
+            QqMusicV2ApiException or FormatException or ArgumentException)
         {
             Log.Warn($"QQ cached lyric refresh failed. Candidate='{cached.CandidateId}' Error='{exception.Message}'");
             return cached;
@@ -282,7 +363,7 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         if (_resolvedLyricCache is null ||
             resolvedLyrics is null ||
             !TryGetIdentityScore(resolvedLyrics, out var score) ||
-            score < LyricMatchingPolicy.MinimumAcceptedMatchScore)
+            score < _minimumAcceptedMatchScore)
         {
             return;
         }
@@ -328,6 +409,7 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
                 return null;
             }
 
+            await _cache.PrepareAsync(linkedCancellation.Token);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(linkedCancellation.Token);
             timeout.CancelAfter(_sourceTimeout);
             var gate = _sourceGates[source.ProviderId.Value];
@@ -336,7 +418,9 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             {
                 var evaluation = LyricIdentityEvaluator.Evaluate(
                     TrackIdentity.FromTrackInfo(track),
-                    candidate);
+                    candidate,
+                    _minimumAcceptedMatchScore,
+                    _immediateAcceptanceScore);
                 var resolution = await ResolveCandidateAsync(
                     source,
                     new CandidateAdmission(candidate, evaluation),
@@ -465,7 +549,7 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             if (primaryOutcome.State == LyricSourceTerminalState.Succeeded &&
                 primaryOutcome.Lyrics is not null &&
                 TryGetIdentityScore(primaryOutcome.Lyrics, out var primaryScore) &&
-                primaryScore >= LyricMatchingPolicy.ImmediateAcceptanceScore)
+                primaryScore >= _immediateAcceptanceScore)
             {
                 batchCancellation.Cancel();
                 return LyricResolutionResult.FromLyrics(primaryOutcome.Lyrics);
@@ -494,7 +578,7 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             return SummarizeOutcomes(completedOutcomes);
         }
 
-        return LyricResolutionResult.FromLyrics(SelectBestOutcome(outcomes, trustOrder));
+        return LyricResolutionResult.FromLyrics(SelectBestOutcome(outcomes, trustOrder, _immediateAcceptanceScore));
     }
 
     private static LyricResolutionResult SummarizeOutcomes(IReadOnlyList<SourceOutcome> outcomes)
@@ -511,13 +595,14 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
 
     private static ResolvedLyrics SelectBestOutcome(
         IReadOnlyList<(LyricProviderId ProviderId, SourceOutcome Outcome)> outcomes,
-        IReadOnlyList<LyricProviderId> trustOrder)
+        IReadOnlyList<LyricProviderId> trustOrder,
+        int immediateAcceptanceScore)
     {
         var trustOrderArray = trustOrder.ToArray();
 
         var highConfidence = outcomes
             .Where(entry => TryGetIdentityScore(entry.Outcome.Lyrics!, out var score) &&
-                            score >= LyricMatchingPolicy.ImmediateAcceptanceScore)
+                            score >= immediateAcceptanceScore)
             .ToArray();
 
         var pool = highConfidence.Length > 0 ? highConfidence : outcomes;
@@ -593,7 +678,13 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
             }
 
             var evaluated = candidates
-                .Select(candidate => new CandidateAdmission(candidate, LyricIdentityEvaluator.Evaluate(identity, candidate)))
+                .Select(candidate => new CandidateAdmission(
+                    candidate,
+                    LyricIdentityEvaluator.Evaluate(
+                        identity,
+                        candidate,
+                        _minimumAcceptedMatchScore,
+                        _immediateAcceptanceScore)))
                 .ToArray();
             foreach (var admission in evaluated)
             {
@@ -661,7 +752,7 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         var candidate = admission.Candidate;
         var stopwatch = Stopwatch.StartNew();
         // Reparse QQ data after adapting upstream XML and instantaneous timing behavior.
-        var normalizationVersion = source.ProviderId == KnownLyricProviders.QQMusic
+        var normalizationVersion = KnownLyricProviders.IsQqMusic(source.ProviderId)
             ? NormalizationVersion + "-qq-" + QqMusicContentRevision.Current
             : NormalizationVersion;
         for (var attempt = 0; attempt < 2; attempt++)
@@ -687,7 +778,8 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
                         acquisition = LyricAcquisitionKind.Remote;
                     }
                 }
-                catch (Exception exception) when (exception is HttpRequestException or QqMusicApiException or FormatException)
+                catch (Exception exception) when (exception is HttpRequestException or QqMusicApiException or
+                    QqMusicV2ApiException or FormatException)
                 {
                     Log.Warn($"QQ raw lyric refresh failed; retaining cached lyrics. Candidate='{candidate.CandidateId}' Error='{exception.Message}'");
                 }
@@ -762,7 +854,7 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
                 ["format"] = rawPayload.Format.ToString(),
                 ["elapsedMs"] = stopwatch.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture)
             };
-            if (source.ProviderId == KnownLyricProviders.QQMusic && rawPayload.Format == LyricPayloadFormat.Qrc)
+            if (KnownLyricProviders.IsQqMusic(source.ProviderId) && rawPayload.Format == LyricPayloadFormat.Qrc)
                 diagnostics[QqMusicContentRevision.DiagnosticKey] = QqMusicContentRevision.Current;
             return new CandidateResolution(
                 new ResolvedLyrics(
@@ -785,8 +877,8 @@ public sealed class LyricResolutionCoordinator : ILyricResolutionCoordinator
         CancellationToken cancellationToken)
     {
         if (!payload.IsEncrypted &&
-            (payload.ProviderId != KnownLyricProviders.QQMusic ||
-             !QqMusicResponseMapper.IsHexPayload(payload.TranslationLyrics)))
+            (!KnownLyricProviders.IsQqMusic(payload.ProviderId) ||
+             !LyricifyPayloadDecoder.IsQqHexPayload(payload.ProviderId, payload.TranslationLyrics)))
         {
             return new DecodedLyricPayload(
                 payload.ProviderId,

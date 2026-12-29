@@ -17,15 +17,17 @@ public sealed class LyricPipelineCache : ILyricPipelineCache
 {
     public const int RawCacheVersion = 1;
     public const int ParsedCacheVersion = 1;
+    internal const string RawFileName = "lyric-pipeline-raw-v1.json";
+    internal const string ParsedFileName = "lyric-pipeline-parsed-v1.json";
 
     private static readonly string DefaultCacheDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "TaskbarLyrics",
         "database");
     private static readonly JsonLyricCacheStore<RawLyricCacheEnvelope> DefaultRawStore = new(
-        Path.Combine(DefaultCacheDirectory, "lyric-pipeline-raw-v1.json"));
+        Path.Combine(DefaultCacheDirectory, RawFileName));
     private static readonly JsonLyricCacheStore<ParsedLyricCacheEnvelope> DefaultParsedStore = new(
-        Path.Combine(DefaultCacheDirectory, "lyric-pipeline-parsed-v1.json"));
+        Path.Combine(DefaultCacheDirectory, ParsedFileName));
 
     private readonly ILyricCacheStore<RawLyricCacheEnvelope> _rawStore;
     private readonly ILyricCacheStore<ParsedLyricCacheEnvelope> _parsedStore;
@@ -37,6 +39,9 @@ public sealed class LyricPipelineCache : ILyricPipelineCache
         _rawStore = rawStore ?? throw new ArgumentNullException(nameof(rawStore));
         _parsedStore = parsedStore ?? throw new ArgumentNullException(nameof(parsedStore));
     }
+
+    public ValueTask PrepareAsync(CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
 
     public static LyricPipelineCache CreateDefault() => new(DefaultRawStore, DefaultParsedStore);
 

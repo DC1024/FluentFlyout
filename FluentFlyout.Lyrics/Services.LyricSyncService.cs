@@ -42,14 +42,26 @@ public sealed class LyricSyncService : IDisposable
     private bool _currentDocumentHasTranslation;
     private string? _currentLyricSourceApp;
     private LyricAcquisitionKind _currentLyricAcquisition = LyricAcquisitionKind.Unknown;
-    private long _currentLyricFetchElapsedMilliseconds;
+    private TimeSpan? _resolutionElapsed;
     private DateTimeOffset? _currentLyricResolvedAtUtc;
+    private LyricMatchPath _matchPath;
+    private OfficialLyricFallbackReason _officialFallbackReason;
+    private LyricLookupTrigger _lookupTrigger;
+    private TimeSpan? _firstMatchDuration;
+    private int _lookupCount;
+    private int _networkRetryCount;
+    private string? _requestId;
+    private OfficialTrackIdentity? _officialIdentity;
+    private LyricContentDiagnostics? _contentDiagnostics;
     private bool _isUpdating;
     private CancellationTokenSource? _searchCts;
     private Task? _searchTask;
     private bool _isDisposed;
     private bool _durationCorrectionConsumed;
     private int _lastEmittedLineIndex = -1;
+    private int? _activeLineIndex;
+    private TimeSpan? _activeLineTimestamp;
+    private int _totalLines;
     private long _documentLoadedTicks;
     private TimeSpan? _lastSearchDuration;
     private TimeSpan? _currentTrackEndEstimate;
@@ -60,8 +72,32 @@ public sealed class LyricSyncService : IDisposable
 
     public string? CurrentLyricSourceApp => _currentLyricSourceApp;
     public LyricAcquisitionKind CurrentLyricAcquisition => _currentLyricAcquisition;
-    public long CurrentLyricFetchElapsedMilliseconds => _currentLyricFetchElapsedMilliseconds;
-    public DateTimeOffset? CurrentLyricResolvedAtUtc => _currentLyricResolvedAtUtc;
+    public LyricPlaybackDiagnostics GetDiagnostics() => new(
+        _currentLyricSourceApp, _currentLyricAcquisition, _matchPath, _officialFallbackReason, _currentTrack?.Duration,
+        _firstMatchDuration, _lookupTrigger, _resolutionElapsed, _currentLyricResolvedAtUtc,
+        _lookupCount, _networkRetryCount, _requestId, _officialIdentity, _contentDiagnostics)
+    {
+        ActiveLineIndex = _activeLineIndex,
+        TotalLines = _totalLines,
+        ActiveLineTimestamp = _activeLineTimestamp
+    };
+
+    private void ResetLookupDetails()
+    {
+        _contentDiagnostics = null;
+        _officialIdentity = null;
+        _requestId = null;
+        _networkRetryCount = 0;
+    }
+
+    private void RecordContent(ResolvedLyrics resolved)
+    {
+        resolved.Diagnostics.TryGetValue("queryVariant", out var variant);
+        resolved.Diagnostics.TryGetValue("identityScore", out var score);
+        _contentDiagnostics = new(resolved.CandidateId, resolved.Content.Format, resolved.Content.TimingKind,
+            _currentDocumentHasTranslation, variant, _matchPath == LyricMatchPath.KeywordSearch ? score : null,
+            resolved.Content.TimingProvenance, resolved.Content.IsPureMusic);
+    }
 
     /// <summary>
     /// 当前歌词对应的曲目总长估计，供时间轴层判断「一遍唱完了」。
@@ -119,24 +155,38 @@ public sealed class LyricSyncService : IDisposable
         }
     }
 
+    public void Reset()
+    {
+        CancelPendingSearch();
+        _currentTrack = null;
+        _currentTrackId = null;
+        _currentDocument = null;
+        _currentDocumentHasTranslation = false;
+        _currentLyricSourceApp = null;
+        _currentLyricAcquisition = LyricAcquisitionKind.Unknown;
+        _resolutionElapsed = null;
+        _currentLyricResolvedAtUtc = null;
+        _matchPath = LyricMatchPath.None;
+        _officialFallbackReason = OfficialLyricFallbackReason.None;
+        ResetLookupDetails();
+        _lookupCount = 0;
+        _lookupTrigger = LyricLookupTrigger.None;
+        _firstMatchDuration = null;
+        _lastSearchDuration = null;
+        _durationCorrectionConsumed = false;
+        _lastEmittedLineIndex = -1;
+        _activeLineIndex = null;
+        _activeLineTimestamp = null;
+        _totalLines = 0;
+        PublishTrackEndEstimate(null);
+        ClearOffsetTarget();
+    }
+
     public Task<LyricDisplayFrame> GetDisplayFrameAsync(PlaybackSnapshot snapshot)
     {
         if (snapshot.Track == null)
         {
-            CancelPendingSearch();
-            _currentTrack = null;
-            _currentTrackId = null;
-            _currentDocument = null;
-            _currentDocumentHasTranslation = false;
-            _currentLyricSourceApp = null;
-            _currentLyricAcquisition = LyricAcquisitionKind.Unknown;
-            _currentLyricFetchElapsedMilliseconds = 0;
-            _currentLyricResolvedAtUtc = null;
-            _lastSearchDuration = null;
-            _durationCorrectionConsumed = false;
-            _lastEmittedLineIndex = -1;
-            PublishTrackEndEstimate(null);
-            ClearOffsetTarget();
+            Reset();
             return Task.FromResult(new LyricDisplayFrame("", "", "", 0, -1));
         }
 
@@ -149,13 +199,16 @@ public sealed class LyricSyncService : IDisposable
             _currentDocumentHasTranslation = false;
             _currentLyricSourceApp = null;
             _currentLyricAcquisition = LyricAcquisitionKind.Searching;
-            _currentLyricFetchElapsedMilliseconds = 0;
-            _currentLyricResolvedAtUtc = null;
+            _lookupCount = 0;
+            _firstMatchDuration = null;
             _lastSearchDuration = null;
             _durationCorrectionConsumed = false;
             _lastEmittedLineIndex = -1;
             PublishTrackEndEstimate(null);
-            StartLyricsUpdate(trackId);
+            _activeLineIndex = null;
+            _activeLineTimestamp = null;
+            _totalLines = 0;
+            StartLyricsUpdate(trackId, LyricLookupTrigger.TrackChanged);
         }
         else
         {
@@ -167,11 +220,14 @@ public sealed class LyricSyncService : IDisposable
                 _currentDocumentHasTranslation = false;
                 _currentLyricSourceApp = null;
                 _currentLyricAcquisition = LyricAcquisitionKind.Searching;
-                _currentLyricFetchElapsedMilliseconds = 0;
-                _currentLyricResolvedAtUtc = null;
                 _lastEmittedLineIndex = -1;
                 PublishTrackEndEstimate(null);
-                StartLyricsUpdate(trackId);
+                _activeLineIndex = null;
+                _activeLineTimestamp = null;
+                _totalLines = 0;
+                var trigger = _lastSearchDuration == TimeSpan.Zero
+                    ? LyricLookupTrigger.DurationReported : LyricLookupTrigger.DurationCorrected;
+                StartLyricsUpdate(trackId, trigger);
             }
         }
 
@@ -209,7 +265,15 @@ public sealed class LyricSyncService : IDisposable
         if (currentIdx >= 0)
         {
             _lastEmittedLineIndex = currentIdx;
+            _activeLineIndex = currentIdx;
+            _activeLineTimestamp = lines[currentIdx].Timestamp;
         }
+        else
+        {
+            _activeLineIndex = null;
+            _activeLineTimestamp = null;
+        }
+        _totalLines = lines.Count;
 
         var displayIdx = currentIdx < 0 ? 0 : currentIdx;
 
@@ -333,8 +397,13 @@ public sealed class LyricSyncService : IDisposable
             line => !string.IsNullOrWhiteSpace(line.Translation));
         _currentLyricSourceApp = resolved.ProviderId.Value;
         _currentLyricAcquisition = resolved.Acquisition;
-        _currentLyricFetchElapsedMilliseconds = ReadElapsedMilliseconds(resolved.Diagnostics);
-        _currentLyricResolvedAtUtc = DateTimeOffset.UtcNow;
+        _resolutionElapsed = null;
+        _currentLyricResolvedAtUtc = _timeProvider.GetUtcNow();
+        _matchPath = LyricMatchPath.ManualSelection;
+        _officialFallbackReason = OfficialLyricFallbackReason.None;
+        _lookupTrigger = LyricLookupTrigger.ManualSelection;
+        ResetLookupDetails();
+        RecordContent(resolved);
         _documentLoadedTicks = Environment.TickCount64;
         _lastEmittedLineIndex = -1;
         _lastSearchDuration = NormalizeDuration(track.Duration);
@@ -389,9 +458,15 @@ public sealed class LyricSyncService : IDisposable
         return null;
     }
 
-    private void StartLyricsUpdate(string trackId)
+    private void StartLyricsUpdate(string trackId, LyricLookupTrigger trigger)
     {
         CancelPendingSearch();
+        _resolutionElapsed = null;
+        _currentLyricResolvedAtUtc = null;
+        _matchPath = LyricMatchPath.None;
+        _officialFallbackReason = OfficialLyricFallbackReason.None;
+        ResetLookupDetails();
+        _lookupTrigger = trigger;
         _searchCts = new CancellationTokenSource();
         var cts = _searchCts;
         _isUpdating = true;
@@ -401,6 +476,7 @@ public sealed class LyricSyncService : IDisposable
     private async Task UpdateLyricsAsync(string trackId, CancellationTokenSource cts)
     {
         TrackInfo? searchTrack = null;
+        long? startedAt = null;
         try
         {
             await Task.Delay(_metadataStabilizationDelay, cts.Token);
@@ -413,6 +489,9 @@ public sealed class LyricSyncService : IDisposable
 
             searchTrack = track;
             _lastSearchDuration = NormalizeDuration(track.Duration);
+            _firstMatchDuration ??= _lastSearchDuration;
+            _lookupCount++;
+            startedAt = _timeProvider.GetTimestamp();
             var result = await _coordinator.ResolveWithResultAsync(track, cts.Token);
             for (var retry = 0; result.Lyrics is null &&
                 result.Status == LyricResolutionStatus.TransientFailure && retry < NetworkRetryDelays.Length; retry++)
@@ -424,6 +503,7 @@ public sealed class LyricSyncService : IDisposable
                 if (cts.IsCancellationRequested || !ReferenceEquals(_searchCts, cts) || _currentTrackId != trackId) return;
                 // Use current metadata, including any duration that stabilized while waiting.
                 if (_currentTrack is not { } retryTrack) return;
+                _networkRetryCount++;
                 track = retryTrack;
                 _lastSearchDuration = NormalizeDuration(track.Duration);
                 result = await _coordinator.ResolveWithResultAsync(track, cts.Token);
@@ -433,6 +513,10 @@ public sealed class LyricSyncService : IDisposable
                 Log.Diagnostic("LYRIC_RETRY", $"Track='{trackId}' State='Completed' Outcome='{result.Status}'.");
 
             if (cts.IsCancellationRequested || !ReferenceEquals(_searchCts, cts)) return;
+            _requestId = result.RequestId;
+            _officialIdentity = result.OfficialIdentity;
+            _matchPath = result.Path;
+            _officialFallbackReason = result.OfficialFallbackReason;
             var document = resolved is null
                 ? null
                 : ResolvedLyricsCompatibilityProjector.ToLyricDocument(
@@ -444,22 +528,21 @@ public sealed class LyricSyncService : IDisposable
                 ReferenceEquals(_searchCts, cts) &&
                 _currentTrackId == trackId)
             {
+                // A confirmed official match already identifies the recording independently of the timeline duration.
+                _durationCorrectionConsumed |= result.Path == LyricMatchPath.OfficialDirect;
                 _currentDocument = document;
                 PublishTrackEndEstimate(ResolveTrackEndEstimate(resolved));
                 _currentDocumentHasTranslation = document.Lines.Any(
                     line => !string.IsNullOrWhiteSpace(line.Translation));
                 _currentLyricSourceApp = resolved.ProviderId.Value;
                 _currentLyricAcquisition = resolved.Acquisition;
-                _currentLyricFetchElapsedMilliseconds = ReadElapsedMilliseconds(resolved.Diagnostics);
-                _currentLyricResolvedAtUtc = DateTimeOffset.UtcNow;
+                RecordContent(resolved);
                 _documentLoadedTicks = Environment.TickCount64;
                 _lastEmittedLineIndex = -1;
             }
             else if (ReferenceEquals(_searchCts, cts) && _currentTrackId == trackId)
             {
                 _currentLyricAcquisition = LyricAcquisitionKind.NotFound;
-                _currentLyricFetchElapsedMilliseconds = 0;
-                _currentLyricResolvedAtUtc = DateTimeOffset.UtcNow;
             }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -472,14 +555,17 @@ public sealed class LyricSyncService : IDisposable
             if (!cts.IsCancellationRequested && ReferenceEquals(_searchCts, cts) && _currentTrackId == trackId)
             {
                 _currentLyricAcquisition = LyricAcquisitionKind.NotFound;
-                _currentLyricFetchElapsedMilliseconds = 0;
-                _currentLyricResolvedAtUtc = DateTimeOffset.UtcNow;
             }
         }
         finally
         {
             if (ReferenceEquals(_searchCts, cts))
             {
+                if (startedAt is { } timestamp)
+                {
+                    _resolutionElapsed = _timeProvider.GetElapsedTime(timestamp);
+                    _currentLyricResolvedAtUtc = _timeProvider.GetUtcNow();
+                }
                 _searchCts = null;
                 _isUpdating = false;
             }
@@ -523,14 +609,6 @@ public sealed class LyricSyncService : IDisposable
         return string.IsNullOrWhiteSpace(value)
             ? string.Empty
             : value.Trim().ToUpperInvariant();
-    }
-
-    private static long ReadElapsedMilliseconds(IReadOnlyDictionary<string, string> diagnostics)
-    {
-        return diagnostics.TryGetValue("elapsedMs", out var value) &&
-               long.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var elapsed)
-            ? Math.Max(0, elapsed)
-            : 0;
     }
 
     private static double? CalculateWordScanProgress(

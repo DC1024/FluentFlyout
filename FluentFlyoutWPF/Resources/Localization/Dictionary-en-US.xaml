@@ -348,6 +348,15 @@ You can help contribute translations on</System:String>
     <System:String x:Key="LyricsOffsetDescription">Positive makes lyrics earlier, negative later, in milliseconds. Saved per track</System:String>
     <System:String x:Key="LyricsTimelineNotice">NetEase Cloud Music, Kugou and similar players do not report playback position to the system, so lyrics count from the start of the current playback. After resuming mid-track or after seeking, correct it with the offset above.</System:String>
     <System:String x:Key="LyricsVerticalTaskbarNote">On a vertical taskbar, lyrics wrap and fill the whole taskbar instead of being squeezed into one line.</System:String>
-    <System:String x:Key="LyricsSourceNote">Lyrics come from QQ Music, Kugou, NetEase and LRCLIB. The first play of a track needs a network lookup; results are cached locally afterwards.</System:String>
+    <System:String x:Key="LyricsSearchTitle">Lyric sources and matching</System:String>
+    <System:String x:Key="LyricsSearchDescription">Changes apply to the next lookup. Sources are listed in priority order.</System:String>
+    <System:String x:Key="LyricsQqMusic">QQ Music</System:String>
+    <System:String x:Key="LyricsQqMusicV2">QQ Music V2</System:String>
+    <System:String x:Key="LyricsKugou">Kugou</System:String>
+    <System:String x:Key="LyricsNetease">NetEase</System:String>
+    <System:String x:Key="LyricsLrcLib">LRCLIB</System:String>
+    <System:String x:Key="LyricsMinimumScoreText">Minimum match score (default 80). Lower scores allow more candidates.</System:String>
+    <System:String x:Key="LyricsPreferredScoreText">Preferred score (default 95). Accept a strong match from the first source without waiting for the others.</System:String>
+    <System:String x:Key="LyricsSourceNote">Enabled sources may receive song metadata when looking up lyrics. Matches are cached locally.</System:String>
     <System:String x:Key="ImportRestartRequired">Settings imported. Restart the application to apply them.</System:String>
 </ResourceDictionary>

@@ -332,7 +332,16 @@
     <system:String x:Key="LyricsOffsetDescription">正值让歌词提前，负值延后，单位毫秒。按歌曲单独保存</system:String>
     <system:String x:Key="LyricsTimelineNotice">网易云、酷狗等播放器不向系统报告播放进度，歌词按本次播放的起点计时。从中间续播或拖动进度条后，请用上面的偏移校正。</system:String>
     <system:String x:Key="LyricsVerticalTaskbarNote">竖向任务栏上歌词会自动换行铺满整条任务栏，不会压成单行。</system:String>
-    <system:String x:Key="LyricsSourceNote">歌词来自 QQ 音乐、酷狗、网易云与 LRCLIB。首次播放某首歌时需要联网检索，之后会缓存到本地。</system:String>
+    <system:String x:Key="LyricsSearchTitle">歌词源与匹配</system:String>
+    <system:String x:Key="LyricsSearchDescription">按优先级从左到右排列，更改从下次检索起生效。</system:String>
+    <system:String x:Key="LyricsQqMusic">QQ 音乐</system:String>
+    <system:String x:Key="LyricsQqMusicV2">QQ 音乐 V2</system:String>
+    <system:String x:Key="LyricsKugou">酷狗</system:String>
+    <system:String x:Key="LyricsNetease">网易云</system:String>
+    <system:String x:Key="LyricsLrcLib">LRCLIB</system:String>
+    <system:String x:Key="LyricsMinimumScoreText">最低匹配分（默认 80）。降低分数可接纳更多候选。</system:String>
+    <system:String x:Key="LyricsPreferredScoreText">优先采纳分（默认 95）。首选源达到此分数时直接采用，无需等待其他源。</system:String>
+    <system:String x:Key="LyricsSourceNote">联网检索时会向已启用的歌词源发送歌曲信息。匹配结果缓存在本地。</system:String>
 
     <!-- 上游 2.17.0：小组件媒体播放器图标角标与更新日志窗口 -->
     <system:String x:Key="TaskbarWidgetShowMediaPlayerIconTitle">显示媒体播放器图标</system:String>
