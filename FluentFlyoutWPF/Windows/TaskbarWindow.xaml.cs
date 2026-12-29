@@ -1724,10 +1724,11 @@ on_error:
                     localTimer.Tick += (s, e) =>
                     {
                         localTimer.Stop();
-                        if (_autoHideTimer == localTimer)
-                            _autoHideTimer = null;
+                        if (_autoHideTimer != localTimer) return;
+                        _autoHideTimer = null;
 
-                        if (_lastPlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                        if (SettingsManager.Current.TaskbarWidgetAutoHide &&
+                            _lastPlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                         {
                             Visibility = Visibility.Collapsed;
                         }
@@ -1754,6 +1755,12 @@ on_error:
         {
             Dispatcher.Invoke(() =>
             {
+                // Turning off auto-hide also invalidates a pending pause timer.
+                if (!SettingsManager.Current.TaskbarWidgetAutoHide)
+                {
+                    _autoHideTimer?.Stop();
+                    _autoHideTimer = null;
+                }
                 Visibility = Visibility.Visible;
             });
         }

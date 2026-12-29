@@ -10,6 +10,14 @@ internal readonly record struct SeekbarTimeline(
     // valid sample must not make progress jump back to its original position.
     internal DateTimeOffset? ObservedAt { get; init; }
 
+    // A poll can return the very same sample. Its first observation still
+    // determines freshness. A seek, state change or new timestamp starts over.
+    public SeekbarTimeline WithFirstObservation(SeekbarTimeline? previous)
+    {
+        if (previous is not { ObservedAt: not null } prior) return this;
+        return (this with { ObservedAt = prior.ObservedAt }) == prior ? prior : this;
+    }
+
     public bool CanSeek => Maximum >= TimeSpan.FromSeconds(1);
 
     // The widget can display read-only timelines even when the player disallows seeking.
