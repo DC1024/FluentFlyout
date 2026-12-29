@@ -3,12 +3,22 @@
 All notable changes to **FluentFlyout Lyrics** are recorded here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
-[Semantic Versioning](https://semver.org/). The fork points at FluentFlyout **2.16.1**; everything
-below is this fork's own history, not upstream's.
+[Semantic Versioning](https://semver.org/). This fork began with FluentFlyout **2.16.1**.
+The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later imports.
 
 ## [Unreleased]
 
+### Added
+
+- Taskbar playback progress along the widget edge or around the cover, including vertical taskbars
+- Independent lock-key flyout placement and an option to disable keyboard-hook activation for volume and media keys
+- QQ Music V2, individual lyric channel switches and configurable match scores
+- Manual lyric search with editable metadata, a one-time selection, a saved choice and a per-song reset
+
 ### Fixed
+
+- Preserve saved lyric selections when the player reports or corrects the track duration late
+- Load the settings search generator on an x64 host when publishing for ARM64
 
 - Taskbar XAML lookups no longer block the UI thread. The calls already ran on the thread pool, but
   the dispatcher thread then sat in `Wait(1000)` / `Wait(500)` for up to three elements per pass — 4.5
@@ -24,6 +34,9 @@ below is this fork's own history, not upstream's.
   was restarted; it is now a deadline that expires on its own, and recovery releases it on every path
 
 ### Changed
+
+- Merged FluentFlyout through `7beb62b`, including cover backgrounds, pixel alignment, input handling and display recovery
+- Ported TaskbarLyrics Core improvements through `089ae45`. Final results now use a bounded in-memory cache and a dedicated SQLite database. Legacy JSON results are imported without modifying the original files
 
 - Install instructions point at the release page now. The old advice — dig a zip out of the Actions
   artifacts — still works for unreleased `master` builds, but those need a GitHub login and expire

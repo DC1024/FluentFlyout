@@ -7,8 +7,8 @@
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
-  <img alt="Upstream" src="https://img.shields.io/badge/upstream-FluentFlyout%202.16-informational">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-900%20cases-success">
+  <img alt="Upstream" src="https://img.shields.io/badge/upstream-FluentFlyout%202.18.1-informational">
+  <img alt="Tests" src="https://github.com/DC1024/FluentFlyout/actions/workflows/verify.yml/badge.svg?branch=master">
 </p>
 
 <p align="center">
@@ -30,9 +30,9 @@ FluentFlyout Lyrics 是 [FluentFlyout](https://github.com/unchihugo/FluentFlyout
 | 音频 / 锁定键 / 即将播放 弹窗 | ✅ | ✅ |
 | 任务栏小组件 | ✅ | ✅ |
 | **任务栏歌词** | ❌ | ✅ 逐字点亮 · 翻译行 · 竖排 · 每曲偏移 |
-| 歌词音源 | — | QQ 音乐 · 酷狗 · 网易云 · LRCLIB |
+| 歌词源 | — | QQ 音乐 · QQ 音乐 V2 · 酷狗 · 网易云 · LRCLIB |
 | 开机自启的表现 | 弹出设置窗口 | 静默进托盘 |
-| 歌词链路测试 | — | 900 个自动化用例 |
+| 歌词链路测试 | — | [900 多个自动化用例](https://github.com/DC1024/FluentFlyout/actions/workflows/verify.yml) |
 
 ### 1. 任务栏歌词 🎤
 
@@ -92,7 +92,7 @@ FluentFlyout Lyrics 是 [FluentFlyout](https://github.com/unchihugo/FluentFlyout
 
 ### 5. 工程
 
-- **900 个测试用例**，分布在 550 个 `[Fact]` 与 88 个 `[Theory]` 方法里（一个 theory 的每条数据行会展开成独立用例）。歌词引擎不引用 `System.Windows`，所以检索、解析、时间轴与排版计算全都不需要 UI 线程就能断言
+- **900 多个自动化用例**。歌词引擎不引用 `System.Windows`，所以检索、解析、时间轴与排版计算全都不需要 UI 线程就能断言
 - **72 张截图的视觉验收矩阵**，覆盖四个任务栏方向 × 深浅色 × 多种缩放比例
 - 一道 CI 门禁：图标名必须是真实存在的枚举值——正是上面那个崩溃的同类问题
 - 便携版出包工作流，下载解压即可测试
@@ -122,7 +122,7 @@ dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x6
 
 ### 3. 从原版迁过来
 
-设置放在 `%APPDATA%\FluentFlyout`，单例互斥量也没改——这两点都是故意的，设置和歌词缓存原样沿用，不用重新配。
+设置仍放在 `%APPDATA%\FluentFlyout`。程序沿用原来的单例互斥量，自动导入旧版歌词匹配结果。
 
 但可执行文件名变了，所以要做一次交接：
 
@@ -148,14 +148,21 @@ dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x6
 | 歌词颜色 | 留空跟随系统主题。支持 `#RRGGBB`、`#AARRGGBB` 或 `#RGB` |
 | 文本对齐 | 短句在可用宽度内的水平位置。长句需要滚动时一律从左侧开始 |
 | 当前歌曲偏移 | 正值让歌词提前，负值延后，单位毫秒。按歌曲单独保存 |
+| 歌词源与匹配 | 分别开关各检索渠道，设置最低匹配分与优先采纳分，默认值为 80 和 95 |
+| 为当前歌曲选择歌词 | 先点「读取当前歌曲」，可修改歌名、歌手或专辑，再搜索并应用结果。可按歌名和歌手记住选择，也可恢复自动匹配 |
 
-歌词来自 QQ 音乐、酷狗、网易云与 LRCLIB，按这个顺序查找。首次播放某首歌需要联网检索，之后缓存到本地。
+自动匹配会并行检索已启用的渠道，优先级依次为 QQ 音乐、QQ 音乐 V2、酷狗、网易云、LRCLIB。首选渠道达到优先采纳分时可直接采用。设置从下一次检索起生效。
+
+最终匹配结果和手动选择保存在 `%APPDATA%\FluentFlyout\Lyrics\lyrics-cache-v2.db`。首次使用时从 `%APPDATA%\TaskbarLyrics\database` 导入兼容的旧版 JSON 结果，保留原文件。
+
+在 **任务栏小组件** 中可选择边缘进度条、封面进度环或关闭进度显示。**锁定键** 页面可单独设置浮窗位置。媒体键或音量键与其他程序冲突时，可在 **高级** 中关闭键盘钩子触发浮窗。
 
 > **不向系统报告播放进度的播放器。** 网易云、酷狗等把 Windows 媒体时间轴留在零点——进度一直是 `00:00`，从不前进。本分支会识别这种情况，改为从本次播放的起点计时，歌词照样滚动。从中间续播或拖动进度条后，计时会差出你跳过的那段，用「当前歌曲偏移」校正。
 
 ## 与上游的关系
 
-- 上游是 [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout)，原版应用的功劳全在那儿。
+- 原版应用来自 [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout)。
+- 歌词引擎按需移植 [ANYNC/TaskbarLyrics](https://github.com/ANYNC/TaskbarLyrics) 的 Core 和测试。两个上游的具体提交见[同步记录](docs/lyrics-integration/upstream-sync.md)。
 - 上游改动**每月合并一次**，用 merge commit 而不是 squash——squash 会让上游提交在祖先关系里消失，下次合并的基点就错了，同一段 diff 会被反复重放。
 - 本分支自己的改动叠在上面。同步时若冲突，宁可中断交人工处理，也不静默丢弃。
 

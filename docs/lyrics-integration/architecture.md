@@ -1,7 +1,6 @@
 # 歌词功能架构
 
-> 本文描述 `p3-native-render` 分支落地后的实际结构。每一处结论都指向具体文件；
-> 改代码时请同步改这里，改不动就先确认是不是设计变了。
+> 对应的上游提交见[上游同步手册](upstream-sync.md)。修改代码时请同步更新这里的文件路径和行为说明。
 
 ---
 
@@ -77,25 +76,32 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["QQ音乐<br/>QqMusicLyricSource"] --> T
-    B["酷狗<br/>KugouLyricSource"] --> T
-    C["网易云<br/>NeteaseLyricSource"] --> T
-    D["LRCLIB<br/>LrcLibLyricSource"] --> T
-    T["LyricProviderTrustPolicy<br/>按传入顺序定优先级"] --> E["LyricifyPayloadDecoder"]
-    E --> F["LyricifyPayloadParser"]
-    F --> G["LyricPipelineCache<br/>逐阶段结果缓存"]
-    G --> H["ResolvedLyricCache<br/>整份文档缓存（落盘）"]
-    H --> I["LyricDocument<br/>行 + 逐字 + 翻译"]
+    A["当前曲目"] --> B{"用户选择或自动缓存命中？"}
+    B -->|命中| D["最终歌词"]
+    B -->|未命中| C["并行查询已启用渠道"]
+    C --> E["候选匹配、解码、解析"]
+    E --> F["按分数与渠道优先级选择"]
+    F --> D
+    D --> G["LyricDocument<br/>行 + 逐字 + 翻译"]
+    F --> H["SqliteLyricCache"]
 ```
 
-装配点在 `FluentFlyoutWPF/Lyrics/LyricsService.cs` 的 `CreateCoordinator`。**顺序即优先级**，
-不能随手调换：QQ音乐在前是因为它对中文曲目的逐字（QRC）覆盖最好；四个源的顺序与上游
-TaskbarLyrics 的 `AppCompositionRoot` 保持一致，便于日后合并。
+`FluentFlyoutWPF/Lyrics/ConfiguredLyricCoordinator.cs` 在每次检索时读取设置快照。
+渠道优先级依次为 QQ 音乐、QQ 音乐 V2、酷狗、网易云和 LRCLIB，只实例化已启用的渠道。
+默认最低匹配分是 80，首选渠道达到优先采纳分（默认 95）可提前返回并取消其余检索。
+修改设置从下次检索起生效。自动缓存按渠道和分数配置隔离，默认配置沿用旧版键。
 
-两级缓存分工不同，别混：
+`FluentFlyoutWPF/Pages/LyricsPage.Match.cs` 使用 `LyricDiagnosticRunner` 检索用户编辑的歌名、
+歌手和专辑。候选结果仍绑定读取时的原始曲目。切歌后不能套用旧结果，编辑条件后必须重新查询。
+临时应用只改变当前播放，勾选记住选择后才写入 `ManualCacheContext`。恢复自动匹配时只删除
+相应歌名和歌手的手动选择。播放器补报曲长不会触发对手动选择的重新检索。
 
-- `LyricPipelineCache` 缓存的是「某个源在某个阶段产出了什么」，用于失败重试时跳过已成功的阶段；
-- `ResolvedLyricCache` 缓存的是「这首歌最终的文档」，换歌回来直接命中，不再发网络请求。
+`SqliteLyricCache.CreateDefault()` 将最终结果和手动选择保存到
+`%APPDATA%\FluentFlyout\Lyrics\lyrics-cache-v2.db`。首次导入在事务内读取
+`%APPDATA%\TaskbarLyrics\database\resolved-lyrics-v1.json`，文件不存在时尝试更早的
+`user-lyric-bindings-v1.json`。旧文件保留。内存缓存按最近使用顺序淘汰，最多 32 条、
+估算空间最多 16 MiB。生产配置使用 `NoOpLyricPipelineCache`，不持久化原始和中间解析结果。
+逐曲偏移继续由 `TrackLyricOffsetStore` 管理。
 
 失败按异常类型分流（`LyricTransientFailurePolicy.IsTransient`）：网络类（超时、DNS、
 连接重置、HTTP 5xx）可重试，鉴权类（`AuthenticationException`）不重试——重试只会
@@ -256,7 +262,8 @@ UI 入口有两处，都指向同一个值：设置页的歌词页，以及托�
 | SMTC 会话与时间轴采样 | `FluentFlyoutWPF/Lyrics/FluentFlyoutMusicSessionProvider.cs` | `SessionSelectionPolicyTests` |
 | 播放位置策略 | `FluentFlyout.Lyrics/Timeline/*` | `TimelinePositionStrategyTests`、`LocalClockTimelineStrategyTests` |
 | 检索与各源 | `FluentFlyout.Lyrics/Services.*`（平铺命名，非子目录） | `LyricResolutionCoordinatorTests`、`QqMusic*Tests`、`LyricifySourceAdaptersTests` |
-| 缓存 | `LyricPipelineCache`、`ResolvedLyricCache`、`LyricCacheStore` | `LyricPipelineCacheTests`、`ResolvedLyricCacheTests`、`LyricCacheStoreTests` |
+| 检索配置与手动匹配 | `ConfiguredLyricCoordinator.cs`、`LyricsPage.Match.cs`、`Services.LyricDiagnosticRunner.cs` | `LyricsPageTests`、`UserSettingsMigrationTests`、`LyricDiagnosticRunnerTests` |
+| 缓存与迁移 | `SqliteLyricCache`、`LyricCacheDatabase`、`LegacyLyricCacheImport` | `SqliteLyricCacheTests`、`ResolvedLyricCacheTests` |
 | 对齐与滚动 | `Layout/ScrollGeometry.cs`、`Layout/ScanGeometry.cs` | `ScrollGeometryTests`、`ScanGeometryTests` |
 | 宽度与避让 | `Layout/LyricsDocumentWidth.cs`、`TaskbarFreeSpaceLayout.cs`、`TaskbarWidthBudget.cs` | `LyricsDocumentWidthTests`、`TaskbarFreeSpaceLayoutTests`、`TaskbarWidthBudgetTests` |
 | 竖向布局 | `Layout/LyricsVerticalLayout.cs` | `LyricsVerticalLayoutTests` |
@@ -274,8 +281,10 @@ UI 入口有两处，都指向同一个值：设置页的歌词页，以及托�
 这些是**有意为之**的现状，不是待修缺陷；改动前请先确认需求是否真的变了。
 
 - **本地 `.lrc` 未接入生产路径。** `Services.LocalLyricProvider.cs` 与
-  `Services.LocalMediaIndex.cs` 已实现且有单测，但 `LyricsService.CreateCoordinator`
-  只装配四个在线源。接进来需要先有「本地曲库目录」的设置项。
+  `Services.LocalMediaIndex.cs` 已实现且有单测。当前 `LyricSearchOptions.CreateCoordinator`
+  只装配在线渠道。
+- **官方歌曲 ID 直连需要独立的 ID 提供方。** Core 保留相关接口和回归测试。WPF 从系统媒体会话
+  （SMTC）读取公开曲目信息，没有接入播放器专用的进程插件。
 - **播放器级偏移恒为 0。** 只有曲目级偏移有 UI 入口。播放器级先给 0 是有意的：
   编造一个用户没设置过的偏移，会让「第一次用就对不上」比不修更难查。
 - **逐字时间来自源站，不自己推算。** `Models.LyricSyllable` 里的音节时间就是源站返回的
