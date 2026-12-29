@@ -1,8 +1,8 @@
 ## Privacy Policy
 
-*Last updated: June 21, 2026*
+*Last updated December 29, 2026*
 
-_We have updated our February 27, 2026 Privacy Policy to include information on how we collect and process new anonymous usage data, and how Cloudflare may collect additional data automatically._
+_This update describes lyric searches and the local lyric cache in FluentFlyout Lyrics._
 
 This Privacy Policy describes how your personal information is handled in FluentFlyout.
 
@@ -41,6 +41,12 @@ For more information on what Cloudflare collects, please refer to [Cloudflare's 
 
 ### 5. Third-Party Services
 We use Cloudflare Analytics Engine to securely collect the anonymous usage data described in Section 2. No personal data is shared with this service. They do not monetize, sell, or use your data to build advertising profiles.
+
+#### Lyric searches in FluentFlyout Lyrics
+
+When you enable taskbar lyrics, the app can send song metadata such as title, artist, album and duration to enabled lyric services to find a match. A manual search can include your edits to these fields. QQ Music and QQ Music V2 are two channels for QQ Music. Other supported services are Kugou, NetEase Cloud Music and LRCLIB. Each service receives normal network request information, including the IP address. You can disable channels individually in **Lyrics → Lyric sources and matching**. Changes take effect from the next search.
+
+The app stores matched lyrics, song information and remembered choices locally in `%APPDATA%\FluentFlyout\Lyrics\lyrics-cache-v2.db`. It can import earlier JSON results from `%APPDATA%\TaskbarLyrics\database` and leaves the original files in place. **Forget choice and match automatically** removes the saved choice for the current title and artist while retaining automatic results.
 
 ### 6. Data Security
 The anonymous usage data collected by the application is transmitted securely over HTTPS. Because we do not collect or store any personal information, there are no databases of personal user data to secure. We rely on the security of the Microsoft Store, Cloudflare and GitHub for the safe distribution of the application binaries.

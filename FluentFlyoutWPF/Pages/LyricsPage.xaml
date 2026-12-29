@@ -31,12 +31,13 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <StackPanel Orientation="Horizontal" Margin="0,0,0,24">
                 <Border CornerRadius="10" ClipToBounds="True" Width="164" Height="98">
                     <Border.Background>
-                        <ImageBrush ImageSource="/Resources/FluentFlyoutDemo9.1.png" Stretch="UniformToFill" />
+                        <ImageBrush ImageSource="/FluentFlyoutLyrics;component/Resources/FluentFlyoutDemo9.1.png" Stretch="UniformToFill" />
                     </Border.Background>
                 </Border>
                 <TextBlock FontSize="14" FontWeight="Regular" HorizontalAlignment="Stretch" Opacity="0.75" Margin="12,0,0,0" MaxWidth="450"
@@ -184,9 +185,79 @@
                 </StackPanel>
             </ui:CardControl>
 
-            <ui:InfoBar Grid.Row="10" Title="{DynamicResource LyricsVerticalTaskbarNote}" IsOpen="True" Severity="Informational" IsClosable="False" Margin="0,0,0,8" />
+            <ui:CardExpander x:Name="LyricsSearchCard" Tag="Indexable" Grid.Row="10" Icon="{ui:SymbolIcon Search24}" Margin="0,0,0,8">
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource LyricsSearchTitle}" FontSize="14" />
+                        <TextBlock Text="{DynamicResource LyricsSearchDescription}" FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel>
+                    <WrapPanel Margin="0,0,0,8">
+                        <CheckBox Content="{DynamicResource LyricsQqMusic}" IsChecked="{Binding LyricsQqMusicEnabled, Mode=TwoWay}" Margin="0,0,16,4" />
+                        <CheckBox Content="{DynamicResource LyricsQqMusicV2}" IsChecked="{Binding LyricsQqMusicV2Enabled, Mode=TwoWay}" Margin="0,0,16,4" />
+                        <CheckBox Content="{DynamicResource LyricsKugou}" IsChecked="{Binding LyricsKugouEnabled, Mode=TwoWay}" Margin="0,0,16,4" />
+                        <CheckBox Content="{DynamicResource LyricsNetease}" IsChecked="{Binding LyricsNeteaseEnabled, Mode=TwoWay}" Margin="0,0,16,4" />
+                        <CheckBox Content="{DynamicResource LyricsLrcLib}" IsChecked="{Binding LyricsLrcLibEnabled, Mode=TwoWay}" Margin="0,0,16,4" />
+                    </WrapPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <ui:NumberBox DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsMinimumScore, Mode=TwoWay}"
+                                      Minimum="30" Maximum="95" SmallChange="1" LargeChange="5" SpinButtonPlacementMode="Compact" />
+                        <TextBlock Text="{DynamicResource LyricsMinimumScoreText}" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <DockPanel>
+                        <ui:NumberBox DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsPreferredScore, Mode=TwoWay}"
+                                      Minimum="{Binding LyricsMinimumScore}" Maximum="100" SmallChange="1" LargeChange="5" SpinButtonPlacementMode="Compact" />
+                        <TextBlock Text="{DynamicResource LyricsPreferredScoreText}" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center" />
+                    </DockPanel>
+                </StackPanel>
+            </ui:CardExpander>
 
-            <ui:InfoBar Grid.Row="11" Title="{DynamicResource LyricsSourceNote}" IsOpen="True" Severity="Informational" IsClosable="False" />
+            <ui:CardExpander x:Name="LyricsMatchCard" Tag="Indexable" Grid.Row="11" Icon="{ui:SymbolIcon MusicNote220}"
+                             Unloaded="OnMatchUnloaded" Margin="0,0,0,8">
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource MatchTitleText}" FontSize="14" />
+                        <TextBlock Text="{DynamicResource MatchDescription}" TextWrapping="Wrap" FontSize="12" Opacity="0.65" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel>
+                    <StackPanel x:Name="MatchEditor">
+                        <DockPanel Margin="0,0,0,8">
+                            <ui:Button DockPanel.Dock="Left" Content="{DynamicResource MatchLoad}" Click="LoadMatchTrack" Margin="0,0,12,0" />
+                            <TextBlock x:Name="MatchTarget" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <StackPanel x:Name="MatchForm" IsEnabled="False">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBox x:Name="MatchTitle" TextChanged="OnMatchQueryChanged" PlaceholderText="{DynamicResource MatchSong}" AutomationProperties.Name="{DynamicResource MatchSong}" />
+                                <ui:TextBox x:Name="MatchArtist" TextChanged="OnMatchQueryChanged" Grid.Column="1" Margin="8,0,0,0" PlaceholderText="{DynamicResource MatchArtistText}" AutomationProperties.Name="{DynamicResource MatchArtistText}" />
+                                <ui:TextBox x:Name="MatchAlbum" TextChanged="OnMatchQueryChanged" Grid.Column="2" Margin="8,0,0,0" PlaceholderText="{DynamicResource MatchAlbumText}" AutomationProperties.Name="{DynamicResource MatchAlbumText}" />
+                            </Grid>
+                            <WrapPanel Margin="0,8,0,0">
+                                <ui:Button Content="{DynamicResource MatchSearch}" Appearance="Primary" Click="SearchMatch" Margin="0,0,8,0" />
+                                <ui:Button Content="{DynamicResource MatchRestore}" Click="RestoreAutoMatch" />
+                            </WrapPanel>
+                            <StackPanel x:Name="MatchResults" Visibility="Collapsed" Margin="0,8,0,0">
+                                <ComboBox x:Name="MatchCandidates" DisplayMemberPath="Label" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource MatchSelect}" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <ui:Button Content="{DynamicResource MatchApply}" Appearance="Primary" Click="ApplyMatch" Margin="0,0,12,0" />
+                                    <CheckBox x:Name="MatchRemember" Content="{DynamicResource MatchRememberText}" VerticalAlignment="Center" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock x:Name="MatchStatus" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+            </ui:CardExpander>
+
+            <ui:InfoBar Grid.Row="12" Title="{DynamicResource LyricsVerticalTaskbarNote}" IsOpen="True" Severity="Informational" IsClosable="False" Margin="0,0,0,8" />
+
+            <ui:InfoBar Grid.Row="13" Title="{DynamicResource LyricsSourceNote}" IsOpen="True" Severity="Informational" IsClosable="False" />
         </Grid>
     </StackPanel>
 </Page>

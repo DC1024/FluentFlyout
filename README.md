@@ -7,8 +7,8 @@
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey">
-  <img alt="Upstream" src="https://img.shields.io/badge/upstream-FluentFlyout%202.16-informational">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-900%20cases-success">
+  <img alt="Upstream" src="https://img.shields.io/badge/upstream-FluentFlyout%202.18.1-informational">
+  <img alt="Tests" src="https://github.com/DC1024/FluentFlyout/actions/workflows/verify.yml/badge.svg?branch=master">
 </p>
 
 <p align="center">
@@ -30,9 +30,9 @@ It is an enhancement, not a rewrite — upstream changes are merged monthly.
 | Audio / lock-key / up-next flyouts | ✅ | ✅ |
 | Taskbar widget | ✅ | ✅ |
 | **Taskbar lyrics** | ❌ | ✅ word-by-word · translation line · vertical taskbars · per-track offset |
-| Lyrics sources | — | QQ Music · Kugou · NetEase Cloud Music · LRCLIB |
+| Lyrics sources | — | QQ Music · QQ Music V2 · Kugou · NetEase Cloud Music · LRCLIB |
 | Autostart behaviour | opens the settings window | starts silently in the tray |
-| Lyrics pipeline tests | — | 900 automated cases |
+| Lyrics pipeline tests | — | [900+ automated cases](https://github.com/DC1024/FluentFlyout/actions/workflows/verify.yml) |
 
 ### 1. Taskbar lyrics 🎤
 
@@ -92,7 +92,7 @@ This fork passes a `--minimized` flag from the autostart entry, treats a second 
 
 ### 5. Engineering
 
-- **900 test cases**, spread across 550 `[Fact]` and 88 `[Theory]` methods (a theory's data rows each expand into their own case). The lyrics engine is kept free of `System.Windows`, so retrieval, parsing, timing and layout maths are all testable without a UI thread
+- **Over 900 automated tests.** The lyrics engine is kept free of `System.Windows`, so retrieval, parsing, timing and layout maths are all testable without a UI thread
 - A **72-screenshot visual acceptance matrix** covering four taskbar orientations × light/dark × multiple DPI scales
 - A CI gate that rejects icon names which aren't real enum values — the class of bug that crashed the settings page
 - A portable build workflow, so a testable binary is one download away
@@ -122,7 +122,7 @@ Use the `GitHub Release` configuration — it defines `GITHUB_RELEASE`, which is
 
 ### 3. Coming from upstream
 
-Settings live in `%APPDATA%\FluentFlyout` and the single-instance mutex is unchanged — both deliberate, so your settings and lyric cache carry over untouched.
+Settings stay in `%APPDATA%\FluentFlyout`. The app keeps the existing single-instance mutex and imports older lyric results automatically.
 
 The executable name did change though, so hand over once:
 
@@ -148,12 +148,19 @@ All lyrics options are on the **Lyrics** page. The taskbar widget has to be on f
 | Lyrics color | Empty follows the system theme. Accepts `#RRGGBB`, `#AARRGGBB` or `#RGB` |
 | Text alignment | Horizontal position of short lines. Lines that need scrolling always start from the left |
 | Offset for current track | Positive makes lyrics earlier, negative later, in milliseconds. Saved per track |
+| Lyric sources and matching | Enable individual channels and adjust the minimum and preferred scores. Defaults are 80 and 95 |
+| Choose lyrics for the current track | Load the current track, edit the title, artist or album, search and apply a result. Optionally remember the selection for that title and artist or restore automatic matching |
 
-Lyrics are looked up from QQ Music, Kugou, NetEase Cloud Music and LRCLIB, in that order. The first play of a track needs a network lookup; results are cached locally afterwards.
+Automatic matching searches enabled channels in parallel. Priority runs from QQ Music through QQ Music V2, Kugou and NetEase Cloud Music to LRCLIB. Changes apply to the next lookup. The first enabled channel can win immediately at the preferred score.
+
+Final results and saved choices live in `%APPDATA%\FluentFlyout\Lyrics\lyrics-cache-v2.db`. The first use imports compatible JSON results from `%APPDATA%\TaskbarLyrics\database` and keeps the original files.
+
+Under **Taskbar Widget**, choose an edge progress bar, a cover progress ring or no progress indicator. **Lock Keys** has its own flyout position. In **Advanced**, you can disable the keyboard hook if media or volume shortcuts conflict with another app.
 
 ## Relationship with upstream
 
-- Upstream: [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout). All credit for the original app goes there.
+- The original app comes from [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout).
+- The lyrics engine incorporates selected Core changes and tests from [ANYNC/TaskbarLyrics](https://github.com/ANYNC/TaskbarLyrics). The [sync log](docs/lyrics-integration/upstream-sync.md) records the exact commits.
 - Upstream changes are merged **monthly**, as merge commits rather than squashes so the ancestry stays intact and the next merge doesn't replay the same diff.
 - This fork's own work sits on top; conflicts are resolved by hand rather than silently dropped.
 

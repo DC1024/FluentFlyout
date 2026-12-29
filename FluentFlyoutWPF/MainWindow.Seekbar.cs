@@ -154,7 +154,8 @@ public partial class MainWindow
             playback ??= control.GetPlaybackInfo();
             if (timeline is null || playback is null) return null;
             return new SeekbarTimeline(timeline.Position, timeline.MaxSeekTime, timeline.EndTime,
-                timeline.LastUpdatedTime, playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing);
+                timeline.LastUpdatedTime, playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                timeline.StartTime);
         }
         catch (Exception ex) when (PlayerUnavailable(ex))
         {
@@ -223,16 +224,30 @@ public partial class MainWindow
         SeekbarCurrentDuration.Text = FormatTime(position);
     }
 
+    private void UpdateTaskbarPlaybackProgress(MediaSession session, GlobalSystemMediaTransportControlsSessionPlaybackInfo? playback)
+    {
+        if (taskbarWindow is not { WantsPlaybackProgress: true } window) return;
+        var sample = session.ControlSession is { } control ? ReadTimeline(control, playback: playback) : null;
+        window.Widget.UpdatePlaybackProgress(sample?.ForWidget() ?? default);
+    }
+
     private void MediaManager_OnAnyTimelinePropertyChanged(MediaSession session,
         GlobalSystemMediaTransportControlsSessionTimelineProperties timeline)
     {
         Dispatcher.InvokeAsync(() =>
         {
-            if (_isCleaningUp || _isHiding || !IsVisible || !_seekBarEnabled ||
-                session.ControlSession is not { } control ||
-                !ReferenceEquals(_displayedTarget?.Session, control)) return;
+            if (_isCleaningUp || session.ControlSession is not { } control) return;
 
+            // The taskbar still receives pushes while the media flyout is hidden.
+            var widget = taskbarWindow is { WantsPlaybackProgress: true } window &&
+                ReferenceEquals(GetActiveMediaSession()?.ControlSession, control) ? window.Widget : null;
+            bool updateFlyout = !_isHiding && IsVisible && _seekBarEnabled &&
+                ReferenceEquals(_displayedTarget?.Session, control);
+            if (widget is null && !updateFlyout) return;
             if (ReadTimeline(control, timeline) is not { } sample) return;
+
+            widget?.UpdatePlaybackProgress(sample.ForWidget());
+            if (!updateFlyout) return;
             _lastTimelinePush = Environment.TickCount64;
             ApplyTimeline(sample);
         });

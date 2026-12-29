@@ -22,6 +22,8 @@
 
 ### 同步上游的做法
 
+此处保留首次移植的起点。继续同步请使用[同步手册中的最新记录](upstream-sync.md)。
+
 ```bash
 # FluentFlyout
 git fetch upstream
@@ -30,7 +32,7 @@ git merge upstream/master                 # 只在 feat/* 分支上做，master 
 
 # TaskbarLyrics 只在需要对比 Core 实现时 fetch，不合并
 git fetch upstream
-git diff upstream/master -- TaskbarLyrics.Core/
+git diff c713adc8971b123f7719cacabbdf3b8f2830af0b..upstream/main -- TaskbarLyrics.Core/ TaskbarLyrics.Core.Tests/
 ```
 
 **不要**把 `upstream/master` 直接合进 `master`。`master` 受 ruleset 保护，

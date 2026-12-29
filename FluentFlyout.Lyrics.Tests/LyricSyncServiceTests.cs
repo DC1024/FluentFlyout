@@ -149,6 +149,8 @@ public sealed class LyricSyncServiceTests
         await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
         Assert.Equal("Recovered lyric", (await service.GetDisplayFrameAsync(snapshot)).CurrentLine);
         Assert.Equal(2, coordinator.ResolveCallCount);
+        Assert.Equal(1, service.GetDiagnostics().NetworkRetryCount);
+        Assert.Equal(1, service.GetDiagnostics().LookupCount);
         Assert.False(clock.HasPendingTimer);
     }
 
@@ -205,6 +207,7 @@ public sealed class LyricSyncServiceTests
     [Theory]
     [InlineData("track-change")]
     [InlineData("no-track")]
+    [InlineData("reset")]
     [InlineData("manual-selection")]
     [InlineData("dispose")]
     public async Task PendingRetryIsCanceledWhenItNoLongerOwnsTheTrack(string action)
@@ -226,6 +229,10 @@ public sealed class LyricSyncServiceTests
             case "no-track":
                 await service.GetDisplayFrameAsync(snapshot with { Track = null });
                 break;
+            case "reset":
+                service.Reset();
+                Assert.Equal(default, service.GetDiagnostics());
+                break;
             case "manual-selection":
                 Assert.True(service.TryApplyResolvedLyrics(track, CreateResolved("manual", "Manual lyric")));
                 break;
@@ -239,6 +246,11 @@ public sealed class LyricSyncServiceTests
         Assert.Equal(action == "track-change" ? 2 : 1, coordinator.ResolveCallCount);
         if (action == "manual-selection")
             Assert.Equal("Manual lyric", (await service.GetDisplayFrameAsync(snapshot)).CurrentLine);
+        if (action == "reset")
+        {
+            Assert.Equal("New lyric", (await service.GetDisplayFrameAsync(snapshot)).CurrentLine);
+            Assert.Equal(2, coordinator.ResolveCallCount);
+        }
     }
 
     private static async Task WaitForAcquisitionAsync(LyricSyncService service, LyricAcquisitionKind acquisition)
@@ -568,7 +580,7 @@ public sealed class LyricSyncServiceTests
 
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, track));
         await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
 
         var firstSegmentHalf = await service.GetDisplayFrameAsync(
             new PlaybackSnapshot(true, TimeSpan.FromMilliseconds(500), track));
@@ -603,7 +615,7 @@ public sealed class LyricSyncServiceTests
 
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, track));
         await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
 
         var half = await service.GetDisplayFrameAsync(
             new PlaybackSnapshot(true, TimeSpan.FromMilliseconds(500), track));
@@ -633,7 +645,7 @@ public sealed class LyricSyncServiceTests
 
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, track));
         await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
 
         var first = await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, track));
         var middle = await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.FromSeconds(10), track));
@@ -663,7 +675,7 @@ public sealed class LyricSyncServiceTests
 
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, track));
         await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
 
         var frame = await service.GetDisplayFrameAsync(
             new PlaybackSnapshot(true, TimeSpan.FromMilliseconds(500), track));
@@ -684,7 +696,7 @@ public sealed class LyricSyncServiceTests
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, inheritedTrack));
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, correctedTrack));
         await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
 
         Assert.Equal(1, coordinator.ResolveCallCount);
         Assert.Equal(TimeSpan.FromSeconds(389), Assert.Single(coordinator.SearchDurations));
@@ -711,7 +723,7 @@ public sealed class LyricSyncServiceTests
 
         coordinator.CompleteSecond(CreateResolved("corrected", "Corrected lyric"));
         await coordinator.SecondSearchReturned.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
         var correctedFrame = await service.GetDisplayFrameAsync(correctedSnapshot);
 
         Assert.Equal("Corrected lyric", correctedFrame.CurrentLine);
@@ -756,6 +768,79 @@ public sealed class LyricSyncServiceTests
             TimeSpan.Zero,
             initialTrack with { Duration = TimeSpan.FromSeconds(420) }));
         Assert.Equal(2, coordinator.ResolveCallCount);
+    }
+
+    [Fact]
+    public async Task LateDurationDoesNotReplaceRememberedSelection()
+    {
+        var coordinator = new SequenceCoordinator(
+            LyricResolutionResult.FromLyrics(CreateResolved("saved", "Saved lyric")) with { Path = LyricMatchPath.RememberedSelection },
+            LyricResolutionResult.FromLyrics(CreateResolved("automatic", "Automatic lyric")));
+        using var service = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var track = CreateTrack(duration: TimeSpan.Zero);
+        await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, track));
+
+        var corrected = await service.GetDisplayFrameAsync(
+            new PlaybackSnapshot(true, TimeSpan.Zero, track with { Duration = TimeSpan.FromSeconds(389) }));
+
+        Assert.Equal("Saved lyric", corrected.CurrentLine);
+        Assert.Equal(LyricMatchPath.RememberedSelection, service.GetDiagnostics().MatchPath);
+        Assert.Equal(1, coordinator.ResolveCallCount);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(242)]
+    public async Task GetDisplayFrameAsyncKeepsOfficialLyricsWhenDurationIsCorrected(int initialSeconds)
+    {
+        var coordinator = new SequenceCoordinator(
+            LyricResolutionResult.FromLyrics(CreateResolved("official", "Official lyric")) with { Path = LyricMatchPath.OfficialDirect },
+            LyricResolutionResult.FromLyrics(CreateResolved("keyword", "Keyword lyric")) with
+            {
+                Path = LyricMatchPath.KeywordSearch,
+                OfficialFallbackReason = OfficialLyricFallbackReason.IdentifierUnavailable
+            });
+        using var service = new LyricSyncService(coordinator, metadataStabilizationDelay: TimeSpan.Zero);
+        var initialTrack = CreateTrack(duration: TimeSpan.FromSeconds(initialSeconds)) with { SourceApp = "QQMusic" };
+
+        var first = await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, initialTrack));
+        var corrected = await service.GetDisplayFrameAsync(new PlaybackSnapshot(
+            true, TimeSpan.Zero, initialTrack with { Duration = TimeSpan.FromSeconds(389) }));
+
+        Assert.Equal("Official lyric", first.CurrentLine);
+        Assert.Equal(first, corrected);
+        Assert.Equal(1, coordinator.ResolveCallCount);
+        Assert.Equal(LyricAcquisitionKind.Remote, service.CurrentLyricAcquisition);
+        var official = service.GetDiagnostics();
+        Assert.Equal(LyricMatchPath.OfficialDirect, official.MatchPath);
+        Assert.Equal(1, official.LookupCount);
+        Assert.Equal("official", official.Content?.CandidateId);
+        Assert.Equal(LyricTimingKind.LineTimed, official.Content?.Timing);
+        Assert.Equal(LyricTimingProvenance.ProviderSupplied, official.Content?.TimingProvenance);
+        Assert.False(official.Content?.IsPureMusic);
+        Assert.Null(official.Content?.IdentityScore);
+        Assert.Equal(0, official.ActiveLineIndex);
+        Assert.Equal(1, official.TotalLines);
+        Assert.Equal(TimeSpan.Zero, official.ActiveLineTimestamp);
+        Assert.Equal(LyricLookupTrigger.TrackChanged, official.Trigger);
+        Assert.Equal(TimeSpan.FromSeconds(initialSeconds), official.FirstMatchDuration);
+        Assert.Equal(TimeSpan.FromSeconds(389), official.CurrentDuration);
+
+        var nextTrack = initialTrack with { Title = "Next song" };
+        await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, nextTrack));
+        await service.GetDisplayFrameAsync(new PlaybackSnapshot(
+            true, TimeSpan.Zero, nextTrack with { Duration = TimeSpan.FromSeconds(389) }));
+        Assert.Equal(3, coordinator.ResolveCallCount);
+        var keyword = service.GetDiagnostics();
+        Assert.Equal(LyricMatchPath.KeywordSearch, keyword.MatchPath);
+        Assert.Equal(2, keyword.LookupCount);
+        Assert.Equal(OfficialLyricFallbackReason.IdentifierUnavailable, keyword.OfficialFallbackReason);
+        Assert.Equal(initialSeconds == 0 ? LyricLookupTrigger.DurationReported : LyricLookupTrigger.DurationCorrected, keyword.Trigger);
+        Assert.Equal(TimeSpan.FromSeconds(initialSeconds), keyword.FirstMatchDuration);
+        Assert.NotNull(keyword.ResolutionElapsed);
+
+        service.Reset();
+        Assert.Equal(default, service.GetDiagnostics());
     }
 
     [Fact]
@@ -834,7 +919,7 @@ public sealed class LyricSyncServiceTests
 
         await service.GetDisplayFrameAsync(new PlaybackSnapshot(true, TimeSpan.Zero, initialTrack));
         await coordinator.SearchStarted.Task.WaitAsync(SignalTimeout);
-        await Task.Delay(20);
+        await WaitForAcquisitionAsync(service, LyricAcquisitionKind.Remote);
         Assert.True(service.TryApplyResolvedLyrics(initialTrack, CreateResolved("manual", "Manual lyric")));
 
         var correctedTrack = initialTrack with { Duration = TimeSpan.FromSeconds(389) };

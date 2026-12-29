@@ -27,12 +27,13 @@
 hides repeat, shuffle and player info</System:String>
     <System:String x:Key="SelectedMonitorTitle">Flyout Target Display</System:String>
     <System:String x:Key="FlyoutPositionTitle">Flyout Position</System:String>
-    <System:String x:Key="PositionBottomLeft" xml:space="preserve"> Bottom Left</System:String>
-    <System:String x:Key="PositionBottomCenter" xml:space="preserve"> Bottom Center</System:String>
-    <System:String x:Key="PositionBottomRight" xml:space="preserve"> Bottom Right</System:String>
-    <System:String x:Key="PositionTopLeft" xml:space="preserve"> Top Left</System:String>
-    <System:String x:Key="PositionTopCenter" xml:space="preserve"> Top Center</System:String>
-    <System:String x:Key="PositionTopRight" xml:space="preserve"> Top Right</System:String>
+    <System:String x:Key="PositionDefault">Default</System:String>
+    <System:String x:Key="PositionBottomLeft" xml:space="preserve">Bottom Left</System:String>
+    <System:String x:Key="PositionBottomCenter" xml:space="preserve">Bottom Center</System:String>
+    <System:String x:Key="PositionBottomRight" xml:space="preserve">Bottom Right</System:String>
+    <System:String x:Key="PositionTopLeft" xml:space="preserve">Top Left</System:String>
+    <System:String x:Key="PositionTopCenter" xml:space="preserve">Top Center</System:String>
+    <System:String x:Key="PositionTopRight" xml:space="preserve">Top Right</System:String>
     <System:String x:Key="FlyoutStayDurationTitle">Flyout Stay Duration</System:String>
     <System:String x:Key="FlyoutStayDurationDescription">(default: 3000 ms)</System:String>
     <System:String x:Key="MillisecondsUnit">ms</System:String>
@@ -78,6 +79,11 @@ hides repeat, shuffle and player info</System:String>
     <System:String x:Key="TaskbarWidgetShowMediaPlayerIconTitle">Show Media Player Icon</System:String>
     <System:String x:Key="TaskbarWidgetShowMediaPlayerIconDescription">Show the media player's icon at the bottom-right of the album art</System:String>
     <System:String x:Key="TaskbarWidgetControlsTitle">Widget Media Controls</System:String>
+    <System:String x:Key="TaskbarWidgetSeekbarModeTitle">Display Progress Bar</System:String>
+    <System:String x:Key="TaskbarWidgetSeekbarModeDescription">Choose where the playback progress appears on the taskbar widget</System:String>
+    <System:String x:Key="TaskbarWidgetSeekbarModeNone">None</System:String>
+    <System:String x:Key="TaskbarWidgetSeekbarModeBottomLine">Bottom Line</System:String>
+    <System:String x:Key="TaskbarWidgetSeekbarModeCoverProgress">Cover Progress</System:String>
     <System:String x:Key="TaskbarWidgetControlsDescription">Show media control buttons on the widget</System:String>
     <System:String x:Key="TaskbarWidgetControlsPositionTitle">Media Controls Position</System:String>
     <System:String x:Key="TaskbarWidgetControlsPositionDescription">Choose where to display the media control buttons</System:String>
@@ -116,6 +122,10 @@ Note: As an open-source project, these features are also available for free via 
     <System:String x:Key="PremiumGitHubMessage">Premium features are unlocked for GitHub/self-compiled versions</System:String>
     <System:String x:Key="UnlockPremiumButton">Unlock Premium</System:String>
     <System:String x:Key="PremiumPurchaseSuccess">Premium unlocked successfully!</System:String>
+    <System:String x:Key="ReviewPromptTitle">Enjoying FluentFlyout?</System:String>
+    <System:String x:Key="ReviewPromptMessage">Thank you for supporting FluentFlyout! If you're enjoying it, a quick review on the Microsoft Store helps a lot.</System:String>
+    <System:String x:Key="ReviewPromptRate">Leave a review</System:String>
+    <System:String x:Key="ReviewPromptLater">Not now</System:String>
     <System:String x:Key="PremiumPurchaseFailed">Purchase failed. Please try again.</System:String>
     <System:String x:Key="PremiumPurchaseCancelled">Purchase cancelled.</System:String>
     <System:String x:Key="UnlockFullExperienceText">Unlock the full FluentFlyout Lyrics experience:</System:String>
@@ -144,6 +154,7 @@ Note: As an open-source project, these features are also available for free via 
     <System:String x:Key="LockKeysStayDurationDescription">(default: 2000 ms)</System:String>
     <System:String x:Key="LockKeysBoldUITitle">Bold Symbol and Font</System:String>
     <System:String x:Key="LockKeysBoldUIDescription">Emphasizes the flyout symbol and font</System:String>
+    <System:String x:Key="LockKeysPositionTitle">Lock Keys Position</System:String>
     <System:String x:Key="LockKeysCursorUITitle">Preferred Target Display</System:String>
     <System:String x:Key="LockKeysCursorUIDescription" xml:space="preserve">Choose which monitor to display the flyout.</System:String>
     <System:String x:Key="DefaultLockLayoutPosition">Default (Flyout Target Display)</System:String>
@@ -280,6 +291,8 @@ You can help contribute translations on</System:String>
     <System:String x:Key="ImportSettingsWarning">This will replace all your current settings. Continue?</System:String>
     <System:String x:Key="FailedToImportSettings">Failed to import settings. Check the logs for details.</System:String>
     <System:String x:Key="AdvancedSettingsTitle">Advanced Settings</System:String>
+    <System:String x:Key="KeyboardHookFlyoutActivationTitle">Activate flyouts with keyboard hook</System:String>
+    <System:String x:Key="KeyboardHookFlyoutActivationDescription">Uses a keyboard hook to help detect media and volume keys. Try turning it off if it causes issues.</System:String>
     <System:String x:Key="LegacyTaskbarWidthTitle">Legacy Taskbar Width System</System:String>
     <System:String x:Key="LegacyTaskbarWidthDescription">Use the legacy Taskbar width system for Taskbar Widgets</System:String>
     <System:String x:Key="TaskbarWidgetScrollingTextTitle">Scrolling Text</System:String>
@@ -335,6 +348,38 @@ You can help contribute translations on</System:String>
     <System:String x:Key="LyricsOffsetDescription">Positive makes lyrics earlier, negative later, in milliseconds. Saved per track</System:String>
     <System:String x:Key="LyricsTimelineNotice">NetEase Cloud Music, Kugou and similar players do not report playback position to the system, so lyrics count from the start of the current playback. After resuming mid-track or after seeking, correct it with the offset above.</System:String>
     <System:String x:Key="LyricsVerticalTaskbarNote">On a vertical taskbar, lyrics wrap and fill the whole taskbar instead of being squeezed into one line.</System:String>
-    <System:String x:Key="LyricsSourceNote">Lyrics come from QQ Music, Kugou, NetEase and LRCLIB. The first play of a track needs a network lookup; results are cached locally afterwards.</System:String>
+    <System:String x:Key="LyricsSearchTitle">Lyric sources and matching</System:String>
+    <System:String x:Key="LyricsSearchDescription">Changes apply to the next lookup. Sources are listed in priority order.</System:String>
+    <System:String x:Key="LyricsQqMusic">QQ Music</System:String>
+    <System:String x:Key="LyricsQqMusicV2">QQ Music V2</System:String>
+    <System:String x:Key="LyricsKugou">Kugou</System:String>
+    <System:String x:Key="LyricsNetease">NetEase</System:String>
+    <System:String x:Key="LyricsLrcLib">LRCLIB</System:String>
+    <System:String x:Key="LyricsMinimumScoreText">Minimum match score (default 80). Lower scores allow more candidates.</System:String>
+    <System:String x:Key="LyricsPreferredScoreText">Preferred score (default 95). Accept a strong match from the first source without waiting for the others.</System:String>
+    <System:String x:Key="MatchTitleText">Choose lyrics for the current track</System:String>
+    <System:String x:Key="MatchDescription">Load the playing track, edit the search terms and choose a match.</System:String>
+    <System:String x:Key="MatchLoad">Load current track</System:String>
+    <System:String x:Key="MatchSong">Song title</System:String>
+    <System:String x:Key="MatchArtistText">Artist</System:String>
+    <System:String x:Key="MatchAlbumText">Album</System:String>
+    <System:String x:Key="MatchSearch">Search lyrics</System:String>
+    <System:String x:Key="MatchRestore">Forget choice and match automatically</System:String>
+    <System:String x:Key="MatchApply">Apply</System:String>
+    <System:String x:Key="MatchRememberText">Remember for this title and artist</System:String>
+    <System:String x:Key="MatchNoTrack">Enable taskbar lyrics and start playback first.</System:String>
+    <System:String x:Key="MatchMissingTitle">Enter a song title.</System:String>
+    <System:String x:Key="MatchTrackChanged">The track changed. Load the current track again.</System:String>
+    <System:String x:Key="MatchNoResults">No matches. Check enabled sources or try different search terms.</System:String>
+    <System:String x:Key="MatchSelect">Choose a match. The last number is the match score.</System:String>
+    <System:String x:Key="MatchWorking">Working…</System:String>
+    <System:String x:Key="MatchSearchAgain">Source settings changed. Search again.</System:String>
+    <System:String x:Key="MatchUnavailable">No usable lyrics for this result. Try another match.</System:String>
+    <System:String x:Key="MatchApplied">Applied for this play.</System:String>
+    <System:String x:Key="MatchSaved">Applied and saved.</System:String>
+    <System:String x:Key="MatchSaveFailed">Applied for this play, but the choice could not be saved.</System:String>
+    <System:String x:Key="MatchRestored">Automatic matching restored.</System:String>
+    <System:String x:Key="MatchFailed">Could not complete the request. Please try again.</System:String>
+    <System:String x:Key="LyricsSourceNote">Enabled sources may receive song metadata when looking up lyrics. Matches are cached locally.</System:String>
     <System:String x:Key="ImportRestartRequired">Settings imported. Restart the application to apply them.</System:String>
 </ResourceDictionary>

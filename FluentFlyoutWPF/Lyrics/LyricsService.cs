@@ -3,7 +3,6 @@
 //
 // 本文件为本仓库新增，不源自 TaskbarLyrics。
 
-using FluentFlyout.Lyrics.Abstractions;
 using FluentFlyout.Lyrics.Models;
 using FluentFlyout.Lyrics.Services;
 using System.Windows.Threading;
@@ -36,8 +35,7 @@ internal sealed class LyricsService : IDisposable
 
     private readonly FluentFlyoutMusicSessionProvider _sessionProvider;
     private readonly TrackLyricOffsetStore _offsetStore;
-    private readonly JsonResolvedLyricCache _resolvedCache;
-    private readonly LyricResolutionCoordinator _coordinator;
+    private readonly SqliteLyricCache _resolvedCache;
     private readonly LyricSyncService _syncService;
     private readonly LyricFramePump _pump;
 
@@ -134,15 +132,13 @@ internal sealed class LyricsService : IDisposable
 
         _sessionProvider = new FluentFlyoutMusicSessionProvider(selectSession);
         _offsetStore = new TrackLyricOffsetStore();
-        _resolvedCache = JsonResolvedLyricCache.CreateDefault();
-
-        _coordinator = CreateCoordinator(_resolvedCache);
+        _resolvedCache = SqliteLyricCache.CreateDefault();
 
         // 两级偏移：播放器级（同一个 App 的所有歌）+ 曲目级（单曲微调）。
         // 目前只有曲目级有 UI 入口（P4-9 的托盘菜单），播放器级先给 0——
         // 不编造一个用户没设置过的偏移，否则「第一次用就对不上」比不修更难查。
         _syncService = new LyricSyncService(
-            _coordinator,
+            new ConfiguredLyricCoordinator(_resolvedCache),
             getPlayerLeadTime: _ => TimeSpan.Zero,
             getTrackLeadTime: (track, lyricSource) =>
                 TimeSpan.FromMilliseconds(_offsetStore.GetOffsetMilliseconds(track, lyricSource)),
@@ -160,6 +156,38 @@ internal sealed class LyricsService : IDisposable
     /// 当前是否在取帧。
     /// </summary>
     public bool IsRunning => !_isDisposed && _pump.IsRunning;
+
+    internal TrackInfo? CurrentTrack => IsRunning ? _sessionProvider.LastTrack : null;
+
+    internal bool IsCurrentTrack(TrackInfo track) =>
+        CurrentTrack is { } current &&
+        LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track);
+
+    // Run on the dispatcher and check again after the asynchronous fetch. The player
+    // may have changed tracks while the user was browsing search results.
+    internal bool TryApplyMatch(TrackInfo track, ResolvedLyrics lyrics) =>
+        CurrentTrack is { } current &&
+        LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track) &&
+        _syncService.TryApplyResolvedLyrics(current, lyrics);
+
+    internal async Task<bool> RememberMatchAsync(TrackInfo track, ResolvedLyrics lyrics)
+    {
+        await _resolvedCache.PrepareAsync(CancellationToken.None);
+        return !_isDisposed && await Task.Run(() =>
+            _resolvedCache.Store(track, lyrics, LyricSourceSelection.ManualCacheContext));
+    }
+
+    internal async Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken)
+    {
+        await _resolvedCache.PrepareAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsCurrentTrack(track)) return false;
+
+        var removed = await Task.Run(() => _resolvedCache.ForgetManualSelection(track), cancellationToken);
+        if (removed && IsCurrentTrack(track))
+            _syncService.Reset();
+        return removed;
+    }
 
     /// <summary>
     /// 按设置启停。设置变化与窗口重建都走这里，重复调用是幂等的。
@@ -230,6 +258,13 @@ internal sealed class LyricsService : IDisposable
         if (!ReferenceEquals(document, _lastDocument))
         {
             _lastDocument = document;
+            if (document is not null)
+            {
+                var details = _syncService.GetDiagnostics();
+                Logger.Debug("Lyrics source={0}, acquisition={1}, path={2}, trigger={3}, retries={4}, elapsed={5}",
+                    details.Source, details.Acquisition, details.MatchPath, details.Trigger,
+                    details.NetworkRetryCount, details.ResolutionElapsed);
+            }
             DocumentChanged?.Invoke(this, document);
         }
 
@@ -296,32 +331,6 @@ internal sealed class LyricsService : IDisposable
         Logger.Debug(exception, "Lyric frame tick failed");
     }
 
-    /// <summary>
-    /// 组装检索链路。
-    ///
-    /// 四个源与 TL 的 <c>AppCompositionRoot</c> 完全一致，顺序也一致：
-    /// QQ音乐 → 酷狗 → 网易云 → LRCLIB。顺序有意义——
-    /// <see cref="LyricProviderTrustPolicy.CreateDefault"/> 按传入顺序决定
-    /// 同名候选的优先级，QQ音乐在前是因为它对中文曲目的逐字（QRC）覆盖最好。
-    /// </summary>
-    private static LyricResolutionCoordinator CreateCoordinator(IResolvedLyricCache resolvedCache)
-    {
-        ILyricSource[] sources =
-        [
-            new QqMusicLyricSource(),
-            new KugouLyricSource(),
-            new NeteaseLyricSource(),
-            new LrcLibLyricSource(),
-        ];
-
-        return new LyricResolutionCoordinator(
-            sources,
-            [new LyricifyPayloadDecoder()],
-            [new LyricifyPayloadParser()],
-            LyricPipelineCache.CreateDefault(),
-            resolvedLyricCache: resolvedCache);
-    }
-
     public void Dispose()
     {
         if (_isDisposed)
@@ -338,7 +347,6 @@ internal sealed class LyricsService : IDisposable
         _syncService.OffsetTargetChanged -= OnOffsetTargetChanged;
         _pump.Dispose();
         _syncService.Dispose();
-        _coordinator.Dispose();
         _resolvedCache.Dispose();
         _offsetStore.Dispose();
     }

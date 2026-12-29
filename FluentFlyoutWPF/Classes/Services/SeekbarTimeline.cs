@@ -4,9 +4,21 @@
 namespace FluentFlyoutWPF.Classes.Services;
 
 internal readonly record struct SeekbarTimeline(
-    TimeSpan Position, TimeSpan Maximum, TimeSpan End, DateTimeOffset LastUpdated, bool Playing)
+    TimeSpan Position, TimeSpan Maximum, TimeSpan End, DateTimeOffset LastUpdated, bool Playing, TimeSpan Start = default)
 {
     public bool CanSeek => Maximum >= TimeSpan.FromSeconds(1);
+
+    // The widget can display read-only timelines even when the player disallows seeking.
+    // Its progress is relative to StartTime, unlike the flyout's absolute seek target.
+    public SeekbarTimeline ForWidget()
+    {
+        var limit = Maximum > Start ? Maximum : End;
+        if (limit <= Start || (Start < TimeSpan.Zero && limit > TimeSpan.MaxValue + Start)) return default;
+
+        var duration = limit - Start;
+        return new SeekbarTimeline(TimeSpan.FromTicks(Math.Clamp(Position.Ticks, Start.Ticks, limit.Ticks)) - Start,
+            duration, duration, LastUpdated, Playing);
+    }
 
     public TimeSpan PositionAt(DateTimeOffset now)
     {

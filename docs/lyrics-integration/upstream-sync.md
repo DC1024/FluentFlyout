@@ -2,7 +2,16 @@
 
 两个仓库都是 fork，会持续收到上游更新。本文规定**什么时候同步、怎么同步、冲突怎么处理**。
 
-配套文件：`baseline.md`（当前冻结的基线 SHA 与回归数字）。
+[移植基线](baseline.md) 保留首次移植时的提交和回归数字。下次同步请从下表中的提交开始比较。
+
+### 2026-12-29 同步记录
+
+| 上游 | 本次对齐提交 | 集成范围 |
+|---|---|---|
+| [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout) 的 `master` | [`7beb62b`](https://github.com/unchihugo/FluentFlyout/commit/7beb62be280f1d85e2565504128d1cb760453e8e) | 合入 2.18.1.0 及后续提交，保留 DC1024 的歌词、恢复逻辑、品牌及发布配置 |
+| [ANYNC/TaskbarLyrics](https://github.com/ANYNC/TaskbarLyrics) 的 `main` | [`089ae45`](https://github.com/ANYNC/TaskbarLyrics/commit/089ae455cff5506f4a252637dafb21860e617b14) | 移植适用的 Core 和测试，在 WPF 中接入歌词源、分数、手动匹配与独立 SQLite 缓存 |
+
+[PR #35](https://github.com/DC1024/FluentFlyout/pull/35) 保留 FluentFlyout 的提交历史。TaskbarLyrics 的独立应用、播放器专用插件和安装程序不进入本项目。官方曲目 ID 接口需要调用方提供标识，当前 WPF 仍用 SMTC。
 
 ---
 
@@ -61,43 +70,23 @@ git remote -v
 ```bash
 cd forks/FluentFlyout
 
-# 1. 先看清楚有什么
-git fetch upstream
+git fetch origin master
+git fetch upstream master
+git switch -c "chore/sync-upstream-$(date +%Y%m%d)" origin/master
 git log --oneline HEAD..upstream/master
-git diff --stat HEAD..upstream/master
+git diff --stat HEAD...upstream/master
+git merge --no-ff upstream/master
 
-# 2. 在 master 上合并（本地 master 可以直推，推远端要走 PR）
-git checkout master
-git merge upstream/master
-
-# 3. 跑回归
+# 解决冲突并完成合并后，在 Windows 上验证
 dotnet build FluentFlyout.Lyrics/FluentFlyout.Lyrics.csproj -c Release -warnaserror
-dotnet test  FluentFlyout.Lyrics.Tests/FluentFlyout.Lyrics.Tests.csproj -c Release
+dotnet test FluentFlyout.Lyrics.Tests/FluentFlyout.Lyrics.Tests.csproj -c Release
 
-# 4. 推送（master 有保护，需要走 PR 或临时调整 ruleset）
+# 只推送到 DC1024 的同步分支
+git push -u origin HEAD
 ```
 
-### 第 4 步的现实问题
-
-`master` 受 ruleset 保护，本地 merge 完**推不上去**：
-
-```
-remote: error: GH006: Protected branch update failed
-remote: 2 of 2 required status checks are expected
-```
-
-两种处理方式，按情况选：
-
-**A. 走 PR（推荐，日常）**
-```bash
-git checkout -b sync/upstream-$(date +%Y%m%d)
-git push origin sync/upstream-20261027
-# 开 PR，等 J1/J2 通过，合并
-```
-
-**B. 临时放宽 ruleset（仅当上游改动巨大、需要一次性对齐时）**
-在 GitHub 仓库 Settings → Rules → `protect-master` 里临时把 enforcement 设为 Disabled，
-推送后**立刻改回 Active**。这个操作要留记录，否则下次有人发现保护是关的就麻烦了。
+向 `DC1024/FluentFlyout` 的 `master` 提交 PR，等必需检查通过后选择 **Create a merge commit**，
+让下次同步能直接找到共同祖先。保持分支保护开启。
 
 ---
 
@@ -109,9 +98,10 @@ git push origin sync/upstream-20261027
 
 ```bash
 cd forks/TaskbarLyrics
-git fetch upstream
-git diff upstream/master -- TaskbarLyrics.Core/    # 看上游改了什么
-git log --oneline HEAD..upstream/master            # 看提交列表
+git fetch upstream main
+base=089ae455cff5506f4a252637dafb21860e617b14
+git log --oneline "$base"..upstream/main
+git diff "$base"..upstream/main -- TaskbarLyrics.Core/ TaskbarLyrics.Core.Tests/
 ```
 
 如果上游修了 Core 层的 bug，需要**手工**把那个修复搬到 FluentFlyout 侧
@@ -124,7 +114,7 @@ git log --oneline HEAD..upstream/master            # 看提交列表
 - [ ] 保留文件头部的 SPDX 出处说明
 - [ ] 补一个能复现该 bug 的测试（如果上游没带测试）
 - [ ] `-warnaserror` 下 0 警告
-- [ ] 326 基线不退化
+- [ ] 现有回归用例和新增测试通过，更新同步记录及下次比较的基线
 
 ---
 

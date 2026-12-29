@@ -14,6 +14,8 @@ namespace FluentFlyout.Lyrics.Abstractions;
 /// </summary>
 public interface IResolvedLyricCache
 {
+    ValueTask PrepareAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
     bool TryGet(TrackInfo track, out ResolvedLyrics? resolvedLyrics);
 
     bool Store(TrackInfo track, ResolvedLyrics resolvedLyrics);

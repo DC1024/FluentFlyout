@@ -41,4 +41,19 @@ public sealed class SeekbarTimelineTests
         Assert.Equal(sample.Maximum, (sample with { LastUpdated = Now.AddSeconds(-2) }).PositionAt(Now));
         Assert.False((sample with { Maximum = TimeSpan.Zero }).CanSeek);
     }
+
+    [Theory]
+    [InlineData(20, 120, 200, 10, 100)]
+    [InlineData(20, 0, 200, 10, 180)]
+    [InlineData(20, 0, 0, 0, 0)]
+    [InlineData(40, 80, 100, 0, 40)]
+    public void WidgetProgressUsesRelativePositionAndFallsBackToEndTime(
+        int start, int maximum, int end, int expectedPosition, int expectedDuration)
+    {
+        var sample = new SeekbarTimeline(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(maximum),
+            TimeSpan.FromSeconds(end), Now, false, TimeSpan.FromSeconds(start));
+        var progress = sample.ForWidget();
+        Assert.Equal(TimeSpan.FromSeconds(expectedDuration), progress.Maximum);
+        Assert.Equal(TimeSpan.FromSeconds(expectedPosition), progress.PositionAt(Now));
+    }
 }
