@@ -31,7 +31,10 @@ internal sealed class ConfiguredLyricCoordinator(IResolvedLyricCache cache) : IL
             previous?.Dispose();
         }
 
-        return _current.ResolveWithResultAsync(track, cancellationToken);
+        // Settings belong to the dispatcher. A prepared SQLite cache can still
+        // block on a file lock, so run the snapshot's lookup off the UI thread.
+        var current = _current;
+        return Task.Run(() => current.ResolveWithResultAsync(track, cancellationToken), cancellationToken);
     }
 
     public void Dispose() => _current?.Dispose();

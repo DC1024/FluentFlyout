@@ -169,7 +169,11 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
                 Album = string.IsNullOrWhiteSpace(mapping.Album) ? track.Album : mapping.Album,
                 SongId = selection.PreferOfficialDirect is null ? track.SongId : null
             };
-            var searchPlan = LyricSearchPlanner.CreatePlan(TrackIdentity.FromTrackInfo(mappedTrack));
+            var searchPlan = LyricSearchPlanner.CreatePlan(TrackIdentity.FromTrackInfo(mappedTrack)) with
+            {
+                MinimumAcceptedMatchScore = _minimumAcceptedMatchScore,
+                ImmediateAcceptanceScore = _immediateAcceptanceScore
+            };
             Trace(sink => sink.RequestPrepared(new LyricResolutionRequestTrace(
                 requestId,
                 track,
@@ -194,6 +198,7 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
                     mapping.PreferredProvider,
                     requestId,
                     token);
+                token.ThrowIfCancellationRequested();
                 TryStoreAutomaticResolution(track, preferred.Lyrics, selection);
                 LogSelection(requestId, preferred.Lyrics);
                 return preferred with { RequestId = requestId, Path = LyricMatchPath.SongMapping };
@@ -246,6 +251,7 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
                 await _cache.PrepareAsync(token);
             }
             var online = await ResolveOnlineAsync(mappedTrack, searchPlan, requestId, selection.Order, token);
+            token.ThrowIfCancellationRequested();
             TryStoreAutomaticResolution(track, online.Lyrics, selection);
             LogSelection(requestId, online.Lyrics);
             return online with
@@ -278,7 +284,8 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
         out ResolvedLyrics? resolvedLyrics,
         out string? cacheContext,
         bool includeAutomatic = true,
-        bool includeManual = true)
+        bool includeManual = true,
+        bool verifyDuration = true)
     {
         resolvedLyrics = null;
         cacheContext = selection.CacheContext;
@@ -310,6 +317,16 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
             {
                 return false;
             }
+            // Manual choices were returned above. An automatic result may be from a
+            // different recording or from before SMTC supplied a reliable duration.
+            if (verifyDuration && track.Duration > TimeSpan.Zero &&
+                resolvedLyrics.SourceTrackDuration is { } duration &&
+                (duration - track.Duration).Duration() >= LyricMatchingPolicy.DurationConflictThreshold)
+            {
+                resolvedLyrics = null;
+                return false;
+            }
+
             var cachedProvider = resolvedLyrics.ProviderId;
             return selection.Order.Any(provider => provider == cachedProvider);
         }
@@ -327,19 +344,25 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
             return cached;
         var identity = TrackIdentity.FromTrackInfo(track);
         var candidate = new SourceTrackCandidate(cached.ProviderId, cached.CandidateId, identity.Title,
-            identity.Artists, identity.Album, identity.Duration, "cached-candidate", new Dictionary<string, string>());
+            identity.Artists, identity.Album, cached.SourceTrackDuration ?? TimeSpan.Zero,
+            "cached-candidate", new Dictionary<string, string>());
         try
         {
             var refreshed = await ResolveCandidateAsync(track, candidate, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (refreshed is null || QqMusicContentRevision.NeedsRefresh(refreshed.ProviderId, refreshed.Content.Format, refreshed.Diagnostics))
                 return cached;
             // Preserve the manually chosen candidate and its context even when automatic sources are disabled.
             try
             {
-                var stored = cacheContext is not null && _resolvedLyricCache is IContextualResolvedLyricCache contextual
-                    ? contextual.Store(track, refreshed, cacheContext)
-                    : _resolvedLyricCache?.Store(track, refreshed) == true;
-                if (!stored) Log.Warn("Refreshed QQ lyrics could not be saved; using the refreshed content for this session.");
+                var stored = _resolvedLyricCache switch
+                {
+                    SqliteLyricCache sqlite => sqlite.TryRefresh(track, cacheContext, cached, refreshed, cancellationToken),
+                    IContextualResolvedLyricCache contextual when cacheContext is not null =>
+                        contextual.Store(track, refreshed, cacheContext),
+                    _ => _resolvedLyricCache?.Store(track, refreshed) == true
+                };
+                if (!stored) Log.Debug("Skipped updating an unavailable or changed QQ cache entry.");
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -660,7 +683,9 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
         {
             if (!await gate.WaitAsync(0, token))
             {
-                return new SourceOutcome(source.ProviderId, LyricSourceTerminalState.Disabled, null, "provider-busy");
+                // The previous request may still be releasing its gate after a track
+                // change. Keep the remaining providers responsive and allow a bounded retry.
+                return new SourceOutcome(source.ProviderId, LyricSourceTerminalState.Disabled, null, "provider-busy", true);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)

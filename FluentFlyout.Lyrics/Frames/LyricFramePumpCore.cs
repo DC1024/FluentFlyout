@@ -101,7 +101,9 @@ public sealed class LyricFramePumpCore : IDisposable
             _deduplicator.Reset();
         }
 
-        _syncService.ClearOffsetTarget();
+        // The 750 ms stabilization delay, in-flight fetch and network retries
+        // belong to this run. Nothing should launch after lyrics are switched off.
+        _syncService.Reset();
     }
 
     /// <summary>

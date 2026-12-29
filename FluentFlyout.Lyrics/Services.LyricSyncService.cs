@@ -601,7 +601,11 @@ public sealed class LyricSyncService : IDisposable
     {
         // Keep the visible-song identity stable while SMTC fills SongId and Duration.
         // A material Duration correction is handled separately and at most once.
-        return $"{NormalizeIdentityPart(track.SourceApp)}|{NormalizeIdentityPart(track.Title)}|{NormalizeIdentityPart(track.Artist)}";
+        var app = NormalizeIdentityPart(track.SourceApp);
+        var title = NormalizeIdentityPart(track.Title);
+        var artist = NormalizeIdentityPart(track.Artist);
+        // A literal '|' in metadata must not move the boundary between two fields.
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{app.Length}:{app}{title.Length}:{title}{artist}");
     }
 
     private static string NormalizeIdentityPart(string? value)

@@ -1227,7 +1227,13 @@ public partial class UserSettings : ObservableObject
             return;
         }
 
-        UpdateTaskbar();
+        // The widget and lyrics switches jointly determine whether the service runs.
+        // Re-evaluate both even when no media session is currently available.
+        if (Application.Current?.MainWindow is MainWindow mainWindow)
+        {
+            mainWindow.ApplyLyricsSettings();
+            mainWindow.UpdateTaskbar();
+        }
     }
 
     // Update taskbar when relevant settings change

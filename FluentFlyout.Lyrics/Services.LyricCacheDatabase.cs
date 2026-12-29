@@ -29,7 +29,6 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
     private readonly LinkedList<MemoryEntry> _recency = [];
     private long _estimatedMemoryBytes;
     private bool _ready;
-    private bool _invalidLegacy;
     private SqliteConnection? _connection;
     private bool _disposed;
 
@@ -89,10 +88,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             try
             {
                 var connection = Open();
-                if (!EnsureImported(connection))
-                {
-                    return false;
-                }
+                EnsureImported(connection);
 
                 using var command = connection.CreateCommand();
                 command.CommandText = """
@@ -122,7 +118,8 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
         }
     }
 
-    internal bool Store(string key, ResolvedLyricCacheEntry value)
+    internal bool Store(string key, ResolvedLyricCacheEntry value,
+        ResolvedLyrics? expected = null, CancellationToken cancellationToken = default)
     {
         var cacheKey = key.ToUpperInvariant();
         lock (_gate)
@@ -135,13 +132,14 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             try
             {
                 var connection = Open();
-                if (!EnsureImported(connection))
-                {
-                    return false;
-                }
+                EnsureImported(connection);
 
                 using var transaction = connection.BeginTransaction();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (expected is not null && !StillSelected(transaction, cacheKey, expected))
+                    return false;
                 var estimatedBytes = Upsert(transaction, cacheKey, value);
+                cancellationToken.ThrowIfCancellationRequested();
                 transaction.Commit();
                 Remember(cacheKey, value, estimatedBytes);
                 return true;
@@ -152,6 +150,23 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 return false;
             }
         }
+    }
+
+    // Check and update under one transaction. Forgetting or replacing a manual
+    // selection while its content is refreshing takes priority over the response.
+    private static bool StillSelected(SqliteTransaction transaction, string key, ResolvedLyrics expected)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT metadata FROM cache_entry WHERE kind = $kind AND cache_key = $key";
+        BindKey(command, key);
+        if (command.ExecuteScalar() is not byte[] bytes)
+            return false;
+        var current = JsonSerializer.Deserialize<ResolvedLyricCacheEntry>(bytes);
+        return current is not null &&
+            current.ProviderId == expected.ProviderId.Value && current.CandidateId == expected.CandidateId &&
+            current.Diagnostics is not null && current.Diagnostics.Count == expected.Diagnostics.Count &&
+            current.Diagnostics.All(pair => expected.Diagnostics.TryGetValue(pair.Key, out var value) && pair.Value == value);
     }
 
     internal bool Remove(string key)
@@ -168,10 +183,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             try
             {
                 var connection = Open();
-                if (!EnsureImported(connection))
-                {
-                    return false;
-                }
+                EnsureImported(connection);
 
                 using var command = connection.CreateCommand();
                 command.CommandText = "DELETE FROM cache_entry WHERE kind = $kind AND cache_key = $key";
@@ -211,7 +223,6 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 _memory.Clear();
                 _recency.Clear();
                 _estimatedMemoryBytes = 0;
-                _invalidLegacy = false;
                 Volatile.Write(ref _ready, true);
                 // A separately supplied legacy directory can also belong to TaskbarLyrics.
                 if (legacyDirectory is null) _legacy.DeleteSources();
@@ -323,12 +334,10 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
         }
     }
 
-    private bool EnsureImported(SqliteConnection connection, CancellationToken cancellationToken = default)
+    private void EnsureImported(SqliteConnection connection, CancellationToken cancellationToken = default)
     {
         if (_ready)
-        {
-            return !_invalidLegacy;
-        }
+            return;
 
         try
         {
@@ -339,10 +348,25 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             command.Parameters.AddWithValue("$kind", ResolvedKind);
             if (command.ExecuteScalar() is null)
             {
+                // A previous launch may have saved choices while the old file was
+                // damaged. Preserve those rows on retry. Within a V1 file the last
+                // binding for a song still wins.
+                command.CommandText = "SELECT cache_key FROM cache_entry WHERE kind = $kind";
+                var existing = new HashSet<string>(StringComparer.Ordinal);
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        existing.Add(reader.GetString(0));
+                    }
+                }
                 _legacy.ImportResolved((key, entry) =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Upsert(transaction, key.ToUpperInvariant(), entry);
+                    var normalized = key.ToUpperInvariant();
+                    if (!existing.Contains(normalized))
+                        Upsert(transaction, normalized, entry);
                 });
                 cancellationToken.ThrowIfCancellationRequested();
                 MarkImported(transaction, ResolvedKind);
@@ -350,14 +374,13 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
 
             transaction.Commit();
             Volatile.Write(ref _ready, true);
-            return true;
         }
         catch (JsonException exception)
         {
-            _invalidLegacy = true;
+            // Rollback has already discarded partial imports. Leave the marker absent
+            // for the next launch, but keep the independent SQLite database usable now.
             Volatile.Write(ref _ready, true);
             Log.Warn($"Could not migrate resolved lyrics. The original JSON was retained: {exception.Message}");
-            return false;
         }
     }
 
