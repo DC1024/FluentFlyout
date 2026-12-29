@@ -45,7 +45,7 @@ internal readonly record struct LyricSearchOptions(
             settings.LyricsQqMusicV2Enabled, settings.LyricsKugouEnabled, settings.LyricsNeteaseEnabled,
             settings.LyricsLrcLibEnabled);
 
-    internal LyricResolutionCoordinator CreateCoordinator(IResolvedLyricCache cache)
+    private List<ILyricSource> CreateSources()
     {
         // Only instantiate enabled sources, including for refreshes of old manual selections.
         List<ILyricSource> sources = [];
@@ -55,6 +55,22 @@ internal readonly record struct LyricSearchOptions(
         if (Netease) sources.Add(new NeteaseLyricSource());
         if (LrcLib) sources.Add(new LrcLibLyricSource());
 
+        return sources;
+    }
+
+    internal LyricDiagnosticRunner CreateSearch()
+    {
+        var sources = CreateSources();
+        var order = sources.Select(source => source.ProviderId).ToArray();
+        return new LyricDiagnosticRunner(
+            sources, [new LyricifyPayloadDecoder()], [new LyricifyPayloadParser()],
+            trustPolicy: new LyricProviderTrustPolicy(order, order),
+            minimumAcceptedMatchScore: Minimum, immediateAcceptanceScore: Preferred);
+    }
+
+    internal LyricResolutionCoordinator CreateCoordinator(IResolvedLyricCache cache)
+    {
+        var sources = CreateSources();
         var order = sources.Select(source => source.ProviderId).ToArray();
         var selection = new LyricSourceSelection(order, CacheContext);
         return new LyricResolutionCoordinator(

@@ -31,6 +31,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <StackPanel Orientation="Horizontal" Margin="0,0,0,24">
@@ -212,9 +213,51 @@
                 </StackPanel>
             </ui:CardExpander>
 
-            <ui:InfoBar Grid.Row="11" Title="{DynamicResource LyricsVerticalTaskbarNote}" IsOpen="True" Severity="Informational" IsClosable="False" Margin="0,0,0,8" />
+            <ui:CardExpander x:Name="LyricsMatchCard" Tag="Indexable" Grid.Row="11" Icon="{ui:SymbolIcon MusicNote220}"
+                             Unloaded="OnMatchUnloaded" Margin="0,0,0,8">
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource MatchTitleText}" FontSize="14" />
+                        <TextBlock Text="{DynamicResource MatchDescription}" TextWrapping="Wrap" FontSize="12" Opacity="0.65" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel>
+                    <StackPanel x:Name="MatchEditor">
+                        <DockPanel Margin="0,0,0,8">
+                            <ui:Button DockPanel.Dock="Left" Content="{DynamicResource MatchLoad}" Click="LoadMatchTrack" Margin="0,0,12,0" />
+                            <TextBlock x:Name="MatchTarget" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <StackPanel x:Name="MatchForm" IsEnabled="False">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBox x:Name="MatchTitle" TextChanged="OnMatchQueryChanged" PlaceholderText="{DynamicResource MatchSong}" AutomationProperties.Name="{DynamicResource MatchSong}" />
+                                <ui:TextBox x:Name="MatchArtist" TextChanged="OnMatchQueryChanged" Grid.Column="1" Margin="8,0,0,0" PlaceholderText="{DynamicResource MatchArtistText}" AutomationProperties.Name="{DynamicResource MatchArtistText}" />
+                                <ui:TextBox x:Name="MatchAlbum" TextChanged="OnMatchQueryChanged" Grid.Column="2" Margin="8,0,0,0" PlaceholderText="{DynamicResource MatchAlbumText}" AutomationProperties.Name="{DynamicResource MatchAlbumText}" />
+                            </Grid>
+                            <WrapPanel Margin="0,8,0,0">
+                                <ui:Button Content="{DynamicResource MatchSearch}" Appearance="Primary" Click="SearchMatch" Margin="0,0,8,0" />
+                                <ui:Button Content="{DynamicResource MatchRestore}" Click="RestoreAutoMatch" />
+                            </WrapPanel>
+                            <StackPanel x:Name="MatchResults" Visibility="Collapsed" Margin="0,8,0,0">
+                                <ComboBox x:Name="MatchCandidates" DisplayMemberPath="Label" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource MatchSelect}" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <ui:Button Content="{DynamicResource MatchApply}" Appearance="Primary" Click="ApplyMatch" Margin="0,0,12,0" />
+                                    <CheckBox x:Name="MatchRemember" Content="{DynamicResource MatchRememberText}" VerticalAlignment="Center" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock x:Name="MatchStatus" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+            </ui:CardExpander>
 
-            <ui:InfoBar Grid.Row="12" Title="{DynamicResource LyricsSourceNote}" IsOpen="True" Severity="Informational" IsClosable="False" />
+            <ui:InfoBar Grid.Row="12" Title="{DynamicResource LyricsVerticalTaskbarNote}" IsOpen="True" Severity="Informational" IsClosable="False" Margin="0,0,0,8" />
+
+            <ui:InfoBar Grid.Row="13" Title="{DynamicResource LyricsSourceNote}" IsOpen="True" Severity="Informational" IsClosable="False" />
         </Grid>
     </StackPanel>
 </Page>

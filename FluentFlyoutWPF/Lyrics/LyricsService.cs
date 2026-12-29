@@ -157,6 +157,38 @@ internal sealed class LyricsService : IDisposable
     /// </summary>
     public bool IsRunning => !_isDisposed && _pump.IsRunning;
 
+    internal TrackInfo? CurrentTrack => IsRunning ? _sessionProvider.LastTrack : null;
+
+    internal bool IsCurrentTrack(TrackInfo track) =>
+        CurrentTrack is { } current &&
+        LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track);
+
+    // Run on the dispatcher and check again after the asynchronous fetch. The player
+    // may have changed tracks while the user was browsing search results.
+    internal bool TryApplyMatch(TrackInfo track, ResolvedLyrics lyrics) =>
+        CurrentTrack is { } current &&
+        LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track) &&
+        _syncService.TryApplyResolvedLyrics(current, lyrics);
+
+    internal async Task<bool> RememberMatchAsync(TrackInfo track, ResolvedLyrics lyrics)
+    {
+        await _resolvedCache.PrepareAsync(CancellationToken.None);
+        return !_isDisposed && await Task.Run(() =>
+            _resolvedCache.Store(track, lyrics, LyricSourceSelection.ManualCacheContext));
+    }
+
+    internal async Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken)
+    {
+        await _resolvedCache.PrepareAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsCurrentTrack(track)) return false;
+
+        var removed = await Task.Run(() => _resolvedCache.ForgetManualSelection(track), cancellationToken);
+        if (removed && IsCurrentTrack(track))
+            _syncService.Reset();
+        return removed;
+    }
+
     /// <summary>
     /// 按设置启停。设置变化与窗口重建都走这里，重复调用是幂等的。
     /// </summary>

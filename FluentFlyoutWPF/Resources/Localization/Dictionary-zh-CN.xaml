@@ -341,6 +341,29 @@
     <system:String x:Key="LyricsLrcLib">LRCLIB</system:String>
     <system:String x:Key="LyricsMinimumScoreText">最低匹配分（默认 80）。降低分数可接纳更多候选。</system:String>
     <system:String x:Key="LyricsPreferredScoreText">优先采纳分（默认 95）。首选源达到此分数时直接采用，无需等待其他源。</system:String>
+    <system:String x:Key="MatchTitleText">为当前歌曲选择歌词</system:String>
+    <system:String x:Key="MatchDescription">先读取正在播放的歌曲，再修改搜索条件并选择匹配结果。</system:String>
+    <system:String x:Key="MatchLoad">读取当前歌曲</system:String>
+    <system:String x:Key="MatchSong">歌名</system:String>
+    <system:String x:Key="MatchArtistText">歌手</system:String>
+    <system:String x:Key="MatchAlbumText">专辑</system:String>
+    <system:String x:Key="MatchSearch">搜索歌词</system:String>
+    <system:String x:Key="MatchRestore">清除手动选择并自动匹配</system:String>
+    <system:String x:Key="MatchApply">应用</system:String>
+    <system:String x:Key="MatchRememberText">为此歌名和歌手记住选择</system:String>
+    <system:String x:Key="MatchNoTrack">请先启用任务栏歌词并播放歌曲。</system:String>
+    <system:String x:Key="MatchMissingTitle">请输入歌名。</system:String>
+    <system:String x:Key="MatchTrackChanged">播放歌曲已变化，请重新读取当前歌曲。</system:String>
+    <system:String x:Key="MatchNoResults">未找到匹配结果，请检查已启用的歌词源或修改搜索条件。</system:String>
+    <system:String x:Key="MatchSelect">请选择一个结果。末尾数字为匹配分。</system:String>
+    <system:String x:Key="MatchWorking">正在处理…</system:String>
+    <system:String x:Key="MatchSearchAgain">歌词源或匹配设置已更改，请重新搜索。</system:String>
+    <system:String x:Key="MatchUnavailable">该结果没有可用歌词，请换一个结果。</system:String>
+    <system:String x:Key="MatchApplied">已应用于本次播放。</system:String>
+    <system:String x:Key="MatchSaved">已应用并保存。</system:String>
+    <system:String x:Key="MatchSaveFailed">已应用于本次播放，但未能保存选择。</system:String>
+    <system:String x:Key="MatchRestored">已恢复自动匹配。</system:String>
+    <system:String x:Key="MatchFailed">本次操作失败，请重试。</system:String>
     <system:String x:Key="LyricsSourceNote">联网检索时会向已启用的歌词源发送歌曲信息。匹配结果缓存在本地。</system:String>
 
     <!-- 上游 2.17.0：小组件媒体播放器图标角标与更新日志窗口 -->

@@ -24,6 +24,28 @@ public sealed class SqliteLyricCacheTests : IDisposable
     private readonly string _directory = Path.Combine(Path.GetTempPath(), $"sqlite-lyric-cache-{Guid.NewGuid():N}");
 
     [Fact]
+    public void ForgetOnlyRemovesTheCurrentTracksManualSelection()
+    {
+        var track = CreateTrack("first");
+        var other = CreateTrack("second");
+        using (var cache = new SqliteLyricCache(_directory))
+        {
+            Assert.True(cache.Store(track, CreateLyrics("auto", "line")));
+            Assert.True(cache.Store(track, CreateLyrics("manual", "line"), ManualContext));
+            Assert.True(cache.Store(other, CreateLyrics("other", "line"), ManualContext));
+            Assert.True(cache.ForgetManualSelection(track));
+            Assert.False(cache.TryGet(track, ManualContext, out _));
+        }
+
+        using var reopened = new SqliteLyricCache(_directory);
+        Assert.False(reopened.TryGet(track, ManualContext, out _));
+        Assert.True(reopened.TryGet(track, out var automatic));
+        Assert.Equal("auto", automatic!.CandidateId);
+        Assert.True(reopened.TryGet(other, ManualContext, out var remembered));
+        Assert.Equal("other", remembered!.CandidateId);
+    }
+
+    [Fact]
     public async Task ForkImportsAutomaticLyricsWithoutMutatingTheStandaloneAppsDirectory()
     {
         var legacy = Path.Combine(_directory, "old");

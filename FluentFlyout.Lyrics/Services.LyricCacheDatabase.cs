@@ -154,7 +154,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
         }
     }
 
-    internal void Remove(string key)
+    internal bool Remove(string key)
     {
         var cacheKey = key.ToUpperInvariant();
         lock (_gate)
@@ -162,7 +162,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             Forget(cacheKey);
             if (_disposed)
             {
-                return;
+                return false;
             }
 
             try
@@ -170,17 +170,19 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 var connection = Open();
                 if (!EnsureImported(connection))
                 {
-                    return;
+                    return false;
                 }
 
                 using var command = connection.CreateCommand();
                 command.CommandText = "DELETE FROM cache_entry WHERE kind = $kind AND cache_key = $key";
                 BindKey(command, cacheKey);
                 command.ExecuteNonQuery();
+                return true;
             }
             catch (Exception exception) when (IsStorageFailure(exception))
             {
-                Log.Warn($"Failed to remove an invalid resolved lyric cache entry: {exception.Message}");
+                Log.Warn($"Failed to remove a resolved lyric cache entry: {exception.Message}");
+                return false;
             }
         }
     }
