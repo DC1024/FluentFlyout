@@ -37,14 +37,15 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
         _database.PrepareAsync(cancellationToken);
 
     public bool TryGet(TrackInfo track, out ResolvedLyrics? resolvedLyrics) =>
-        TryGetCore(track, null, out resolvedLyrics);
+        TryGetCore(track, null, out resolvedLyrics, out _);
 
     public bool TryGet(TrackInfo track, string context, out ResolvedLyrics? resolvedLyrics) =>
-        TryGetCore(track, context, out resolvedLyrics);
+        TryGetCore(track, context, out resolvedLyrics, out _);
 
-    private bool TryGetCore(TrackInfo track, string? context, out ResolvedLyrics? lyrics)
+    internal bool TryGetCore(TrackInfo track, string? context, out ResolvedLyrics? lyrics, out TimeSpan recordedDuration)
     {
         lyrics = null;
+        recordedDuration = TimeSpan.Zero;
         if (track is null || !TryCreateCacheKey(track.Title, track.Artist, context, out var key) ||
             !_database.TryGet(key, out var entry, out var acquisition))
         {
@@ -53,6 +54,7 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
 
         if (entry is not null && IsValidEntry(key, entry) && TryCreateResolvedLyrics(entry, acquisition, out lyrics))
         {
+            recordedDuration = entry.Duration;
             return true;
         }
 
@@ -92,7 +94,7 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
 
     public bool ForgetManualSelection(TrackInfo track) =>
         TryCreateCacheKey(track.Title, track.Artist, LyricSourceSelection.ManualCacheContext, out var key)
-        && _database.Remove(key);
+        && _database.Remove(key, isExplicitReset: true);
 
     public void Clear() => _database.Clear();
 

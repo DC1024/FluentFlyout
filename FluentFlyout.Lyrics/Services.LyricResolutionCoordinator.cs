@@ -309,18 +309,25 @@ public sealed partial class LyricResolutionCoordinator : ILyricResolutionCoordin
                 return false;
             }
 
-            var found = selection.CacheContext is null
-                ? _resolvedLyricCache.TryGet(track, out resolvedLyrics)
-                : _resolvedLyricCache is IContextualResolvedLyricCache contextual &&
-                    contextual.TryGet(track, selection.CacheContext, out resolvedLyrics);
+            var recordedDuration = TimeSpan.Zero;
+            var found = _resolvedLyricCache switch
+            {
+                SqliteLyricCache sqlite => sqlite.TryGetCore(track, selection.CacheContext,
+                    out resolvedLyrics, out recordedDuration),
+                IContextualResolvedLyricCache contextual when selection.CacheContext is not null =>
+                    contextual.TryGet(track, selection.CacheContext, out resolvedLyrics),
+                _ => selection.CacheContext is null && _resolvedLyricCache.TryGet(track, out resolvedLyrics)
+            };
             if (!found || resolvedLyrics is null)
             {
                 return false;
             }
             // Manual choices were returned above. An automatic result may be from a
             // different recording or from before SMTC supplied a reliable duration.
-            if (verifyDuration && track.Duration > TimeSpan.Zero &&
-                resolvedLyrics.SourceTrackDuration is { } duration &&
+            // Previous player metadata can rule out an automatic hit, but must
+            // never be promoted to a source duration for the playback clock.
+            var duration = resolvedLyrics.SourceTrackDuration ?? recordedDuration;
+            if (verifyDuration && track.Duration > TimeSpan.Zero && duration > TimeSpan.Zero &&
                 (duration - track.Duration).Duration() >= LyricMatchingPolicy.DurationConflictThreshold)
             {
                 resolvedLyrics = null;
