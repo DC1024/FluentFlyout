@@ -119,15 +119,18 @@ public sealed class LyricDiagnosticRunner : IDisposable
             sourceSelectionResolver: _sourceSelectionResolver,
             minimumAcceptedMatchScore: _minimumAcceptedMatchScore,
             immediateAcceptanceScore: _immediateAcceptanceScore);
-        lock (_stateGate)
-        {
-            _coordinator = coordinator;
-            _diagnosticTrack = track;
-            _queryTrack = queryTrack;
-        }
-
         try
         {
+            lock (_stateGate)
+            {
+                // Mapping may outlive the page that started the search. Never
+                // publish a new coordinator after Dispose has cleared the runner.
+                if (_isDisposed) throw new OperationCanceledException();
+                _coordinator = coordinator;
+                _diagnosticTrack = track;
+                _queryTrack = queryTrack;
+            }
+
             var resolved = await coordinator.ResolveAsync(queryTrack, cancellationToken);
             if (IsDisposed)
             {
@@ -173,6 +176,22 @@ public sealed class LyricDiagnosticRunner : IDisposable
         }
     }
 
+    public bool MatchesOriginalTrack(TrackInfo track)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+        lock (_stateGate)
+        {
+            return MatchesOriginalTrackLocked(track);
+        }
+    }
+
+    private bool MatchesOriginalTrackLocked(TrackInfo track) =>
+        _diagnosticTrack is not null &&
+        string.Equals(
+            LyricSyncService.BuildStableTrackIdentity(_diagnosticTrack),
+            LyricSyncService.BuildStableTrackIdentity(track),
+            StringComparison.Ordinal);
+
     public async Task<ResolvedLyrics?> ResolveCandidateAsync(
         TrackInfo track,
         string providerId,
@@ -190,13 +209,7 @@ public sealed class LyricDiagnosticRunner : IDisposable
         TrackInfo? evaluationTrack;
         lock (_stateGate)
         {
-            if (_isDisposed ||
-                !_runCompleted ||
-                _diagnosticTrack is null ||
-                !string.Equals(
-                    LyricSyncService.BuildStableTrackIdentity(_diagnosticTrack),
-                    LyricSyncService.BuildStableTrackIdentity(track),
-                    StringComparison.Ordinal))
+            if (_isDisposed || !_runCompleted || !MatchesOriginalTrackLocked(track))
             {
                 return null;
             }

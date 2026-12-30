@@ -131,6 +131,9 @@ public sealed class LyricDiagnosticRunnerTests
         using var runner = CreateRunner([source]);
         await runner.RunAsync(track);
 
+        Assert.True(runner.MatchesOriginalTrack(track with { SongId = "late-id", Duration = TimeSpan.FromSeconds(183) }));
+        Assert.False(runner.MatchesOriginalTrack(track with { Title = "Another song" }));
+        Assert.False(runner.MatchesOriginalTrack(track with { SourceApp = "Another player" }));
         Assert.Null(await runner.ResolveCandidateAsync(track, "QQMusic", "unknown"));
         Assert.Null(await runner.ResolveCandidateAsync(
             track with { Title = "Another song" },
@@ -182,17 +185,59 @@ public sealed class LyricDiagnosticRunnerTests
         var sources = KnownLyricProviders.OnlineTrustOrder
             .Select(providerId => CreateCancellationSensitiveSource(providerId))
             .ToArray();
-        var runner = CreateRunner(sources, sourceTimeout: TimeSpan.FromSeconds(30));
+        using var runner = CreateRunner(sources, sourceTimeout: TimeSpan.FromSeconds(30));
         using var cancellation = new CancellationTokenSource();
-        var run = runner.RunAsync(CreateTrack(), cancellation.Token);
+        var track = CreateTrack();
+        Assert.False(runner.MatchesOriginalTrack(track));
+        var run = runner.RunAsync(track, cancellation.Token);
 
         await Task.WhenAll(sources.Select(source => source.SearchStarted.Task))
             .WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(runner.MatchesOriginalTrack(track));
         cancellation.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await run);
+        Assert.False(runner.MatchesOriginalTrack(track));
         await Task.WhenAll(sources.Select(source => source.SearchCancelled.Task))
             .WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task ClosingDuringMappingDoesNotStartAProviderRequest()
+    {
+        var track = CreateTrack();
+        var source = CreateSuccessfulSource(KnownLyricProviders.QQMusic, 0);
+        LyricDiagnosticRunner? active = null;
+        var mapping = new CountingMappingResolver(() =>
+        {
+            // The page can close between entering RunAsync and publishing its coordinator.
+            active!.Dispose();
+            return LyricMapping.Unchanged(track);
+        });
+        using var runner = CreateRunner([source], mappingResolver: mapping);
+        active = runner;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(track));
+
+        Assert.Equal(0, source.SearchCalls);
+        Assert.False(runner.MatchesOriginalTrack(track));
+    }
+
+    [Fact]
+    public async Task OnlyTheOriginalPlaybackIdentitySurvivesMetadataCorrections()
+    {
+        var track = CreateTrack() with { Title = "First | Second", Artist = "Third" };
+        var source = CreateSuccessfulSource(KnownLyricProviders.QQMusic, 0);
+        using var runner = CreateRunner([source]);
+        await runner.RunAsync(track);
+
+        var corrected = track with { Title = " first | SECOND ", Album = "New edition", SongId = "late" };
+        Assert.True(runner.MatchesOriginalTrack(corrected));
+        Assert.False(runner.MatchesOriginalTrack(track with { Artist = "Different artist" }));
+        Assert.False(runner.MatchesOriginalTrack(track with { Title = "First", Artist = "Second | Third" }));
+        runner.Dispose();
+        Assert.False(runner.MatchesOriginalTrack(track));
+        Assert.Null(await runner.ResolveCandidateAsync(track, "QQMusic", "QQMusic-candidate"));
     }
 
     [Fact]
@@ -249,6 +294,8 @@ public sealed class LyricDiagnosticRunnerTests
         Assert.Equal("晴天", report.EffectiveTrack!.Title);
         Assert.Equal("qq-qingtian", report.Selection!.CandidateId);
 
+        Assert.True(runner.MatchesOriginalTrack(originalTrack));
+        Assert.False(runner.MatchesOriginalTrack(report.EffectiveTrack!));
         var resolvedForOriginal = await runner.ResolveCandidateAsync(originalTrack, "QQMusic", "qq-qingtian");
         Assert.NotNull(resolvedForOriginal);
         Assert.Equal("qq-qingtian", resolvedForOriginal!.CandidateId);
