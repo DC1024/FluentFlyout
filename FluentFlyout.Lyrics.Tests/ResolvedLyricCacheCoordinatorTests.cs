@@ -315,6 +315,31 @@ public sealed class ResolvedLyricCacheCoordinatorTests
         Assert.Equal(0, secondSource.FetchCalls);
     }
 
+    [Theory]
+    [InlineData(false, 300, true)]
+    [InlineData(true, 300, true)]
+    [InlineData(true, 200, true)]
+    [InlineData(true, 199, false)]
+    [InlineData(false, 0, false)]
+    public async Task MissingProviderDurationUsesPreviousPlayerDurationOnlyToRejectConflicts(
+        bool reopen, int seconds, bool expectSearch)
+    {
+        using var fixture = CacheFile.Create();
+        var track = CreateTrack();
+        var source = CreateLyricSource(KnownLyricProviders.QQMusic);
+        using var first = new SqliteLyricCache(fixture.DirectoryPath);
+        Assert.True(first.Store(track, CreateResolved("earlier", LyricAcquisitionKind.Remote)));
+        if (reopen) first.Dispose();
+        using var disk = reopen ? new SqliteLyricCache(fixture.DirectoryPath) : null;
+        using var resolver = CreateCoordinator(source, new RecordingMappingResolver(), disk ?? first);
+
+        var lyrics = await resolver.ResolveAsync(track with { Duration = TimeSpan.FromSeconds(seconds) });
+        Assert.NotNull(lyrics);
+        Assert.Equal(expectSearch ? 1 : 0, source.SearchCalls);
+        Assert.Equal(expectSearch ? "remote-candidate" : "candidate-1", lyrics.CandidateId);
+        if (!expectSearch) Assert.Null(lyrics.SourceTrackDuration);
+    }
+
     [Fact]
     public async Task ResolveCandidateDoesNotRememberManualCandidate()
     {
