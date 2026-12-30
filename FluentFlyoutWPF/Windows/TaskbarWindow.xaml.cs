@@ -7,6 +7,7 @@ using FluentFlyout.Lyrics.Diagnostics;
 using FluentFlyout.Lyrics.Layout;
 using FluentFlyoutWPF;
 using FluentFlyoutWPF.Classes;
+using FluentFlyoutWPF.Classes.Services;
 using FluentFlyoutWPF.Classes.Utils;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -220,8 +221,7 @@ public partial class TaskbarWindow : Window
     private static readonly TimeSpan NormalUpdateInterval = TimeSpan.FromMilliseconds(1500); // slow auto-update for display changes
     private static readonly TimeSpan RetryUpdateInterval = TimeSpan.FromMilliseconds(400);
 
-    private GlobalSystemMediaTransportControlsSessionPlaybackStatus? _lastPlaybackStatus;
-    private DispatcherTimer? _autoHideTimer;
+    private readonly TaskbarAutoHide _autoHide;
 
     public TaskbarWindow()
     {
@@ -243,6 +243,8 @@ public partial class TaskbarWindow : Window
         // Set DataContext for bindings
         DataContext = SettingsManager.Current;
 
+        _autoHide = new TaskbarAutoHide(() => SettingsManager.Current.TaskbarWidgetAutoHide,
+            visible => Visibility = visible ? Visibility.Visible : Visibility.Collapsed);
         _timer = new DispatcherTimer();
         _timer.Interval = NormalUpdateInterval;
         _timer.Tick += (s, e) => UpdatePosition(RepositionReason.Timer);
@@ -1679,91 +1681,29 @@ on_error:
     {
         if (_isClosing) return;
 
-        // Check premium status - hide widget if not unlocked
-        if ((!SettingsManager.Current.TaskbarWidgetEnabled || !SettingsManager.Current.IsPremiumUnlocked))
+        // Media callbacks may arrive on a worker thread. Keep the timer, the
+        // visibility decision and the UI it applies to on the same dispatcher.
+        if (!Dispatcher.CheckAccess())
         {
-            Widget.StopPlaybackProgress();
-            if (_timer.IsEnabled) // pause timer to save resources
-                _timer.Stop();
-
-            Dispatcher.Invoke(() =>
-            {
-                Visibility = Visibility.Collapsed;
-            });
+            Dispatcher.Invoke(() => UpdateUi(title, artist, icon, playbackStatus, playbackControls, mediaPlayerIcon));
             return;
         }
 
-        // Autohide - Widget hides when playback is paused
-        _lastPlaybackStatus = playbackStatus;
-
-        bool hideWhilePaused = SettingsManager.Current.TaskbarWidgetAutoHide
-            && playbackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-
-        if ((SettingsManager.Current.TaskbarWidgetAutoHide))
+        if (!SettingsManager.Current.TaskbarWidgetEnabled || !SettingsManager.Current.IsPremiumUnlocked)
         {
-            // Media events arrive on arbitrary threads. A DispatcherTimer is bound to the dispatcher of the thread
-            // that creates it, so one created on a thread without a message loop never ticks and, being kept in
-            // _autoHideTimer, blocks every later hide timer. Keep all of this on the UI thread.
-            Dispatcher.Invoke(() =>
-            {
-                if (playbackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                {
-                    _autoHideTimer?.Stop();
-                    _autoHideTimer = null;
-
-                    Visibility = Visibility.Visible;
-                }
-                // Start delayed hide (not needed if the widget is already hidden)
-                else if (_autoHideTimer == null && Visibility == Visibility.Visible)
-                {
-                    var localTimer = new DispatcherTimer
-                    {
-                        Interval = TimeSpan.FromMilliseconds(750)
-                    };
-
-                    localTimer.Tick += (s, e) =>
-                    {
-                        localTimer.Stop();
-                        if (_autoHideTimer != localTimer) return;
-                        _autoHideTimer = null;
-
-                        if (SettingsManager.Current.TaskbarWidgetAutoHide &&
-                            _lastPlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                        {
-                            Visibility = Visibility.Collapsed;
-                        }
-                    };
-
-                    _autoHideTimer = localTimer;
-                    localTimer.Start();
-                }
-            });
+            _autoHide.Cancel();
+            Widget.StopPlaybackProgress();
+            _timer.Stop();
+            Visibility = Visibility.Collapsed;
+            return;
         }
 
+        _autoHide.Update(playbackStatus, Visibility == Visibility.Visible);
         if (!_timer.IsEnabled)
             _timer.Start();
 
-        // Delegate UI update to widget control
         Widget.UpdateUi(title, artist, icon, playbackStatus, playbackControls, mediaPlayerIcon);
-
-        // Update position after UI change
         Dispatcher.BeginInvoke(() => UpdatePosition(RepositionReason.MediaUi), DispatcherPriority.Background);
-
-        // Don't re-show a widget that auto-hide has hidden: updates for paused/closed sessions
-        // (e.g. another, filtered-out app being paused) must not make it flash up again
-        if (!hideWhilePaused)
-        {
-            Dispatcher.Invoke(() =>
-            {
-                // Turning off auto-hide also invalidates a pending pause timer.
-                if (!SettingsManager.Current.TaskbarWidgetAutoHide)
-                {
-                    _autoHideTimer?.Stop();
-                    _autoHideTimer = null;
-                }
-                Visibility = Visibility.Visible;
-            });
-        }
     }
 
     internal bool WantsPlaybackProgress => !_isClosing && SettingsManager.Current is
@@ -1988,8 +1928,7 @@ on_error:
     {
         _isClosing = true;
         _timer.Stop();
-        _autoHideTimer?.Stop();
-        _autoHideTimer = null;
+        _autoHide.Cancel();
         Widget.StopPlaybackProgress();
         _widgetElement = null;
         _trayElement = null;

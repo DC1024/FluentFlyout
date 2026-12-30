@@ -75,6 +75,72 @@ public sealed class SqliteLyricCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task LockedLegacyFileDoesNotBlockNewChoicesOrPreventTheNextImport()
+    {
+        var legacy = Directory.CreateDirectory(Path.Combine(_directory, "old")).FullName;
+        var path = Path.Combine(legacy, JsonResolvedLyricCache.DefaultFileName);
+        var original = CreateTrack("original");
+        var recent = CreateTrack("recent");
+        using (var old = new JsonResolvedLyricCache(path))
+            Assert.True(old.Store(original, CreateLyrics("old", "line"), ManualContext));
+
+        var bytes = File.ReadAllBytes(path);
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (var cache = new SqliteLyricCache(_directory, legacy))
+        {
+            await cache.PrepareAsync(CancellationToken.None);
+            Assert.True(cache.Store(recent, CreateLyrics("new", "line"), ManualContext));
+        }
+
+        using var reopened = new SqliteLyricCache(_directory, legacy);
+        Assert.True(reopened.TryGet(recent, ManualContext, out var fresh));
+        Assert.Equal("new", fresh!.CandidateId);
+        Assert.True(reopened.TryGet(original, ManualContext, out var imported));
+        Assert.Equal("old", imported!.CandidateId);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task DelayedImportCannotUndoAnExplicitReset(int failedStarts)
+    {
+        var legacy = Directory.CreateDirectory(Path.Combine(_directory, "old")).FullName;
+        var path = Path.Combine(legacy, JsonResolvedLyricCache.DefaultFileName);
+        var track = CreateTrack("song");
+        var other = CreateTrack("other");
+        using (var old = new JsonResolvedLyricCache(path))
+        {
+            Assert.True(old.Store(track, CreateLyrics("automatic", "line")));
+            Assert.True(old.Store(track, CreateLyrics("obsolete", "line"), ManualContext));
+            Assert.True(old.Store(other, CreateLyrics("unrelated", "line"), ManualContext));
+        }
+
+        var original = File.ReadAllBytes(path);
+        File.AppendAllText(path, "{");
+        for (var attempt = 0; attempt < failedStarts; attempt++)
+        {
+            using var cache = new SqliteLyricCache(_directory, legacy);
+            await cache.PrepareAsync(CancellationToken.None);
+            if (attempt == 0)
+            {
+                Assert.True(cache.Store(track, CreateLyrics("choice", "line"), ManualContext));
+                Assert.True(cache.ForgetManualSelection(track));
+            }
+            Assert.False(cache.TryGet(track, ManualContext, out _));
+        }
+
+        File.WriteAllBytes(path, original);
+        using var reopened = new SqliteLyricCache(_directory, legacy);
+        Assert.False(reopened.TryGet(track, ManualContext, out _));
+        Assert.True(reopened.TryGet(track, out var automatic));
+        Assert.Equal("automatic", automatic!.CandidateId);
+        Assert.True(reopened.TryGet(other, ManualContext, out var unrelated));
+        Assert.Equal("unrelated", unrelated!.CandidateId);
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
     public async Task ImportsManualSelectionsWithoutImportingCandidateCaches()
     {
         Directory.CreateDirectory(_directory);

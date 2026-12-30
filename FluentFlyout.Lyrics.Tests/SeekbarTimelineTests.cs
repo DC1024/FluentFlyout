@@ -32,6 +32,50 @@ public sealed class SeekbarTimelineTests
         Assert.Equal(TimeSpan.FromSeconds(expected), sample.PositionAt(Now));
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(true, 10)]
+    public void RepeatedPollsKeepTheFirstObservationWhenTheSampleAgesPastItsDuration(bool widget, int start)
+    {
+        var end = TimeSpan.FromSeconds(start + 60);
+        var sample = new SeekbarTimeline(TimeSpan.FromSeconds(start + 5), end, end, Now, true,
+            TimeSpan.FromSeconds(start));
+        SeekbarTimeline Read(DateTimeOffset observedAt)
+        {
+            var reading = sample with { ObservedAt = observedAt };
+            return widget ? reading.ForWidget() : reading;
+        }
+
+        var boundary = Now.AddSeconds(60);
+        var later = boundary.AddMilliseconds(300);
+        var first = Read(boundary);
+        var second = Read(later).WithFirstObservation(first);
+        Assert.Equal(boundary, second.ObservedAt);
+        Assert.Equal(TimeSpan.FromSeconds(60), first.PositionAt(boundary));
+        Assert.Equal(first.PositionAt(boundary), second.PositionAt(later));
+    }
+
+    [Fact]
+    public void SeekPauseAndNewTimestampEachStartAFreshObservation()
+    {
+        var duration = TimeSpan.FromMinutes(3);
+        var sample = new SeekbarTimeline(TimeSpan.FromSeconds(30), duration, duration, Now, true)
+        {
+            ObservedAt = Now
+        };
+        var later = sample with { ObservedAt = Now.AddSeconds(1) };
+        foreach (var changed in new[]
+                 {
+                     later with { Position = TimeSpan.FromSeconds(5) },
+                     later with { Playing = false },
+                     later with { LastUpdated = Now.AddSeconds(1) }
+                 })
+        {
+            Assert.Equal(changed, changed.WithFirstObservation(sample));
+        }
+    }
+
     [Fact]
     public void MissingDurationUsesSeekLimitAndInvalidTimestampDoesNotJumpToEnd()
     {
