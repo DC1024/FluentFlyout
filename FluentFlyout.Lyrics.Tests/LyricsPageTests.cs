@@ -3,11 +3,13 @@
 
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using FluentFlyout.Lyrics.Adapter;
 using FluentFlyout.Lyrics.Models;
 using FluentFlyout.Lyrics.Services;
 using FluentFlyoutWPF.Classes.Converters;
 using FluentFlyoutWPF.Pages;
+using FluentFlyoutWPF.ViewModels;
 using Xunit;
 
 namespace FluentFlyout.Lyrics.Tests;
@@ -58,17 +60,24 @@ public sealed class LyricsPageTests
     }
 
     [Fact]
-    public void NeteaseNoticeFollowsTheSourceSwitch()
+    public async Task NeteaseNoticeFollowsTheSourceSwitch()
     {
-        WpfStaHost.Invoke(() =>
+        var (page, settings) = WpfStaHost.Invoke(() =>
         {
-            var notice = CreatePage().NeteaseTimingNotice;
-            notice.DataContext = new { LyricsNeteaseEnabled = false };
-            Assert.Equal(Visibility.Collapsed, notice.Visibility);
-            notice.DataContext = new { LyricsNeteaseEnabled = true };
-            Assert.Equal(Visibility.Visible, notice.Visibility);
-            return true;
+            var editor = CreatePage();
+            var model = new UserSettings { LyricsNeteaseEnabled = false };
+            editor.DataContext = model;
+            return (editor, model);
         });
+        // A style trigger can attach on the next DataBind pass. Let it observe
+        // the same INPC source as the real checkbox before changing the value.
+        foreach (var enabled in new[] { false, true, false })
+        {
+            await page.Dispatcher.InvokeAsync(() => settings.LyricsNeteaseEnabled = enabled);
+            await page.Dispatcher.InvokeAsync(() =>
+                Assert.Equal(enabled ? Visibility.Visible : Visibility.Collapsed, page.NeteaseTimingNotice.Visibility),
+                DispatcherPriority.Background);
+        }
     }
 
     [Theory]
@@ -259,7 +268,10 @@ public sealed class LyricsPageTests
                 return new RawLyricPayload(source.ProviderId, candidate.CandidateId, LyricPayloadFormat.PlainText,
                     "test line", null, false, false, new Dictionary<string, string>());
             };
-            return new LyricDiagnosticRunner([source], [], [new PlainTextLyricParser()]);
+            var order = new[] { source.ProviderId };
+            return new LyricDiagnosticRunner([source], [], [new PlainTextLyricParser()],
+                trustPolicy: new LyricProviderTrustPolicy(order, order),
+                minimumAcceptedMatchScore: options.Minimum, immediateAcceptanceScore: options.Preferred);
         }
 
         private Task PauseAsync(string phase, CancellationToken token)
@@ -283,7 +295,8 @@ public sealed class LyricsPageTests
         {
             var page = new LyricsPage();
             page.MatchStatus.Resources["MatchTrackChanged"] = "changed";
-            foreach (var key in new[] { "MatchWorking", "MatchApplying", "MatchSaving", "MatchSaved", "MatchApplied" })
+            foreach (var key in new[] { "MatchWorking", "MatchApplying", "MatchSaving", "MatchSaved", "MatchApplied",
+                "MatchUnavailable", "MatchNoResults", "MatchFailed", "MatchSelect", "MatchSearchAgain" })
                 page.MatchStatus.Resources[key] = key;
             return page;
         }
