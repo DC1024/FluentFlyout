@@ -41,6 +41,7 @@ public static class LocalizationManager
         { "Italiano", "it" },               // Italian
         { "日本語", "ja" },                  // Japanese
         { "한국어", "ko" },                  // Korean
+        { "فارسی", "fa" },                  // Persian
         { "polski", "pl" },                 // Polish
         { "Português (Brasil)", "pt-BR" },  // Portuguese (Brazil)
         { "Русский", "ru" },                // Russian
@@ -64,7 +65,7 @@ public static class LocalizationManager
     };
 
     // right-to-left languages
-    private static readonly HashSet<string> _rtlLanguages = ["ar", "he"];
+    private static readonly HashSet<string> _rtlLanguages = ["ar", "fa", "he"];
 
     // readonly property to access supported languages
     public static Dictionary<string, string> SupportedLanguages => _supportedLanguages;
@@ -158,12 +159,14 @@ public static class LocalizationManager
             maxLength = 115; // 160 (default width) - 45 (estimated padding)
     }
 
-    private static void ApplyFlowDirection(string languageCode)
-    {
-        SettingsManager.Current.FlowDirection = _rtlLanguages.Contains(languageCode)
+    internal static FlowDirection GetFlowDirection(string languageCode) =>
+        _rtlLanguages.Contains(languageCode)
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
 
+    private static void ApplyFlowDirection(string languageCode)
+    {
+        SettingsManager.Current.FlowDirection = GetFlowDirection(languageCode);
         Logger.Info("Applied flow direction: " + SettingsManager.Current.FlowDirection);
     }
 

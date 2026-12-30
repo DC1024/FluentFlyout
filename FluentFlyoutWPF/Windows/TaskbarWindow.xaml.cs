@@ -218,7 +218,7 @@ public partial class TaskbarWindow : Window
     /// </summary>
     private readonly record struct XamlProbeResult(bool Found, Rect Rect, AutomationElement? Element, long ElapsedMs);
 
-    private static readonly TimeSpan NormalUpdateInterval = TimeSpan.FromMilliseconds(1500); // slow auto-update for display changes
+    private static readonly TimeSpan NormalUpdateInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan RetryUpdateInterval = TimeSpan.FromMilliseconds(400);
 
     private readonly TaskbarAutoHide _autoHide;
