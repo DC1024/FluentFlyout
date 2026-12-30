@@ -4,6 +4,13 @@
 
 [移植基线](baseline.md) 保留首次移植时的提交和回归数字。下次同步请从下表中的提交开始比较。
 
+### 2026-12-30 同步记录
+
+| 上游 | 本次对齐提交 | 集成范围 |
+|---|---|---|
+| [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout) 的 `master` | [`380e37f`](https://github.com/unchihugo/FluentFlyout/commit/380e37f66992bcd24946e0d6b51962c61ebd116d) | 每 500 ms 检查宿主和已完成的 UIA 查询，空闲时仍每 1.5 秒完整定位。合入多语言更新，波斯语使用从右向左排版。保留本地中文进度模式、键盘设置、品牌和版本配置。 |
+| [ANYNC/TaskbarLyrics](https://github.com/ANYNC/TaskbarLyrics) 的 `main` | [`089ae45`](https://github.com/ANYNC/TaskbarLyrics/commit/089ae455cff5506f4a252637dafb21860e617b14) | 沿用上次基线。 |
+
 ### 2026-12-29 同步记录
 
 | 上游 | 本次对齐提交 | 集成范围 |
