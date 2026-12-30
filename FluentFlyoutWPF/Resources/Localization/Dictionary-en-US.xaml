@@ -354,6 +354,7 @@ You can help contribute translations on</System:String>
     <System:String x:Key="LyricsQqMusicV2">QQ Music V2</System:String>
     <System:String x:Key="LyricsKugou">Kugou</System:String>
     <System:String x:Key="LyricsNetease">NetEase</System:String>
+    <System:String x:Key="LyricsNeteaseTimingNotice">Some NetEase lyrics lack word timing. If only whole lines light up, enable a higher-priority source such as QQ Music or QQ Music V2 and search again.</System:String>
     <System:String x:Key="LyricsLrcLib">LRCLIB</System:String>
     <System:String x:Key="LyricsMinimumScoreText">Minimum match score (default 80). Lower scores allow more candidates.</System:String>
     <System:String x:Key="LyricsPreferredScoreText">Preferred score (default 95). Accept a strong match from the first source without waiting for the others.</System:String>
@@ -373,6 +374,8 @@ You can help contribute translations on</System:String>
     <System:String x:Key="MatchNoResults">No matches. Check enabled sources or try different search terms.</System:String>
     <System:String x:Key="MatchSelect">Choose a match. The last number is the match score.</System:String>
     <System:String x:Key="MatchWorking">Working…</System:String>
+    <System:String x:Key="MatchApplying">Applying the selected lyrics…</System:String>
+    <System:String x:Key="MatchSaving">Applying and saving the selected lyrics…</System:String>
     <System:String x:Key="MatchSearchAgain">Source settings changed. Search again.</System:String>
     <System:String x:Key="MatchUnavailable">No usable lyrics for this result. Try another match.</System:String>
     <System:String x:Key="MatchApplied">Applied for this play.</System:String>

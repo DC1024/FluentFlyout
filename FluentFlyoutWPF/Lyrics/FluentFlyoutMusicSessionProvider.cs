@@ -52,6 +52,19 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
     /// <summary>最近一次成功采样的曲目，供曲长诊断使用。</summary>
     public TrackInfo? LastTrack { get; private set; }
 
+    internal event Action? TrackChanged;
+
+    internal void SetLastTrack(TrackInfo? track)
+    {
+        var previous = LastTrack;
+        LastTrack = track;
+        // Playback samples arrive every 33 ms. Notify only when identity fields
+        // change, without building two normalized strings for every sample.
+        if (previous?.SourceApp != track?.SourceApp || previous?.Title != track?.Title ||
+            previous?.Artist != track?.Artist)
+            TrackChanged?.Invoke();
+    }
+
     /// <summary>
     /// 接收「当前曲目总长」的估计值，转交给时间轴注册表。
     ///
@@ -110,7 +123,7 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         if (session?.ControlSession is not { } control)
         {
             LastSessionId = null;
-            LastTrack = null;
+            SetLastTrack(null);
             _timelineRegistry.Reset();
             return Task.FromResult(new PlaybackSnapshot(false, TimeSpan.Zero, Track: null));
         }
@@ -127,7 +140,7 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
         var properties = TryGetMediaProperties(control);
         if (properties is null)
         {
-            if (sessionChanged) LastTrack = null;
+            if (sessionChanged) SetLastTrack(null);
 
             return Task.FromResult(new PlaybackSnapshot(false, TimeSpan.Zero, Track: null)
             {
@@ -167,7 +180,7 @@ internal sealed class FluentFlyoutMusicSessionProvider : IMusicSessionProvider
             sessionId,
             timeline?.EndTime ?? TimeSpan.Zero);
 
-        LastTrack = track;
+        SetLastTrack(track);
 
         // 封面由媒体属性变化事件更新。歌词每 33 ms 采样一次，不打开图片流。
         return Task.FromResult(new PlaybackSnapshot(

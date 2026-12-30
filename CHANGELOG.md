@@ -10,6 +10,8 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Added
 
+- Persian localization with right-to-left layout and updates to six other languages
+- A note about word timing when the NetEase lyrics source is enabled
 - Taskbar playback progress along the widget edge or around the cover, including vertical taskbars
 - Independent lock-key flyout placement and an option to disable keyboard-hook activation for volume and media keys
 - QQ Music V2, individual lyric channel switches and configurable match scores
@@ -17,6 +19,9 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Cancel obsolete manual searches when playback changes, including a search closed during metadata mapping.
+  Keep the original track when editing search text or receiving late duration updates
+- Keep the last valid taskbar element bounds visible while a new UI Automation request is pending
 - Preserve saved lyric selections when the player reports or corrects the track duration late
 - Load the settings search generator on an x64 host when publishing for ARM64
 
@@ -35,6 +40,8 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Changed
 
+- Check for taskbar changes every 500 ms while keeping full idle layout passes 1.5 seconds apart
+- Synced FluentFlyout through `380e37f` and adapted TaskbarLyrics through `d87a08d`
 - Merged FluentFlyout through `7beb62b`, including cover backgrounds, pixel alignment, input handling and display recovery
 - Ported TaskbarLyrics Core improvements through `089ae45`. Final results now use a bounded in-memory cache and a dedicated SQLite database. Legacy JSON results are imported without modifying the original files
 

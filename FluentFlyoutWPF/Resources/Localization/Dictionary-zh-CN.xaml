@@ -338,6 +338,7 @@
     <system:String x:Key="LyricsQqMusicV2">QQ 音乐 V2</system:String>
     <system:String x:Key="LyricsKugou">酷狗</system:String>
     <system:String x:Key="LyricsNetease">网易云</system:String>
+    <system:String x:Key="LyricsNeteaseTimingNotice">网易云的部分歌词缺少逐字时间。如果只能逐行显示，可以启用优先级更高的 QQ 音乐或 QQ 音乐 V2，重新搜索歌词。</system:String>
     <system:String x:Key="LyricsLrcLib">LRCLIB</system:String>
     <system:String x:Key="LyricsMinimumScoreText">最低匹配分（默认 80）。降低分数可接纳更多候选。</system:String>
     <system:String x:Key="LyricsPreferredScoreText">优先采纳分（默认 95）。首选源达到此分数时直接采用，无需等待其他源。</system:String>
@@ -357,6 +358,8 @@
     <system:String x:Key="MatchNoResults">未找到匹配结果，请检查已启用的歌词源或修改搜索条件。</system:String>
     <system:String x:Key="MatchSelect">请选择一个结果。末尾数字为匹配分。</system:String>
     <system:String x:Key="MatchWorking">正在处理…</system:String>
+    <system:String x:Key="MatchApplying">正在应用所选歌词…</system:String>
+    <system:String x:Key="MatchSaving">正在应用并保存所选歌词…</system:String>
     <system:String x:Key="MatchSearchAgain">歌词源或匹配设置已更改，请重新搜索。</system:String>
     <system:String x:Key="MatchUnavailable">该结果没有可用歌词，请换一个结果。</system:String>
     <system:String x:Key="MatchApplied">已应用于本次播放。</system:String>

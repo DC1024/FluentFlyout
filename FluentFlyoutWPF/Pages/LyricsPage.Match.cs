@@ -19,7 +19,7 @@ public partial class LyricsPage
     private LyricDiagnosticRunner? _search;
     private CancellationTokenSource? _request;
 
-    private static LyricsService? Service => (Application.Current?.MainWindow as MainWindow)?.lyricsService;
+    private ILyricMatchSession? _matchSession;
 
     private void ClearSearch()
     {
@@ -39,30 +39,72 @@ public partial class LyricsPage
 
     private void SetMatchStatus(string key) => MatchStatus.SetResourceReference(TextBlock.TextProperty, key);
 
-    private void LoadMatchTrack(object sender, RoutedEventArgs e)
+    private void LoadMatchTrack(object sender, RoutedEventArgs e) =>
+        BindMatchSession((Application.Current?.MainWindow as MainWindow)?.lyricsService);
+
+    internal void BindMatchSession(ILyricMatchSession? session)
     {
-        ClearSearch();
-        _target = Service?.CurrentTrack;
-        MatchForm.IsEnabled = _target is not null;
-        MatchTitle.Text = _target?.Title ?? string.Empty;
-        MatchArtist.Text = _target?.Artist ?? string.Empty;
-        MatchAlbum.Text = _target?.Album ?? string.Empty;
-        MatchTarget.Text = _target is null ? string.Empty : $"{_target.Title} — {_target.Artist}";
-        if (_target is null) SetMatchStatus("MatchNoTrack");
-        else MatchStatus.Text = string.Empty;
+        ResetMatch();
+        if (session?.CurrentTrack is not { } track)
+        {
+            SetMatchStatus("MatchNoTrack");
+            return;
+        }
+
+        _target = track;
+        _matchSession = session;
+        session.TrackChanged += OnMatchTrackChanged;
+        MatchForm.IsEnabled = true;
+        MatchTitle.Text = track.Title;
+        MatchArtist.Text = track.Artist;
+        MatchAlbum.Text = track.Album;
+        MatchTarget.Text = $"{track.Title} — {track.Artist}";
     }
 
-    private void OnMatchUnloaded(object sender, RoutedEventArgs e)
+    private void OnMatchTrackChanged()
     {
-        _request?.Cancel();
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(OnMatchTrackChanged);
+            return;
+        }
+
+        if (_matchSession is not { } session || _target is not { } track) return;
+        // The editable title/artist can differ from the playback metadata.
+        if (session.CurrentTrack is { } current &&
+            (_search?.MatchesOriginalTrack(current) ?? session.IsCurrentTrack(track))) return;
+        ExpireMatch();
+    }
+
+    private void ExpireMatch()
+    {
+        ResetMatch();
+        SetMatchStatus("MatchTrackChanged");
+    }
+
+    private void OnMatchUnloaded(object sender, RoutedEventArgs e) => ResetMatch();
+
+    private void ResetMatch()
+    {
+        if (_matchSession is not null) _matchSession.TrackChanged -= OnMatchTrackChanged;
+        _matchSession = null;
+        _target = null;
+        var request = _request;
         _request = null;
+        request?.Cancel();
         ClearSearch();
+        MatchTarget.Text = MatchTitle.Text = MatchArtist.Text = MatchAlbum.Text = string.Empty;
         MatchStatus.Text = string.Empty;
+        MatchForm.IsEnabled = false;
         MatchEditor.IsEnabled = true;
     }
 
-    private async void SearchMatch(object sender, RoutedEventArgs e)
+    private async void SearchMatch(object sender, RoutedEventArgs e) =>
+        await SearchMatchAsync(static options => options.CreateSearch());
+
+    internal async Task SearchMatchAsync(Func<LyricSearchOptions, LyricDiagnosticRunner> createSearch)
     {
+        if (_request is not null) return;
         ClearSearch();
         if (string.IsNullOrWhiteSpace(MatchTitle.Text))
         {
@@ -74,10 +116,11 @@ public partial class LyricsPage
         await RunMatchOperation(async (service, track, token) =>
         {
             _options = LyricSearchOptions.FromSettings(SettingsManager.Current);
-            _search = _options.CreateSearch();
+            _search = createSearch(_options);
             var report = await _search.RunAsync(track, query, token);
             token.ThrowIfCancellationRequested();
             if (!service.IsCurrentTrack(track)) return "MatchTrackChanged";
+            if (_options != LyricSearchOptions.FromSettings(SettingsManager.Current)) return "MatchSearchAgain";
 
             var items = report.Providers.SelectMany(provider => provider.Candidates
                 .Select(candidate => (provider.ProviderId, Candidate: candidate)))
@@ -99,20 +142,24 @@ public partial class LyricsPage
         });
     }
 
-    private async void ApplyMatch(object sender, RoutedEventArgs e)
+    private async void ApplyMatch(object sender, RoutedEventArgs e) => await ApplyMatchAsync();
+
+    internal async Task ApplyMatchAsync()
     {
         if (_search is not { } search || MatchCandidates.SelectedItem is not MatchItem item) return;
         var remember = MatchRemember.IsChecked == true;
         await RunMatchOperation(async (service, track, token) =>
         {
             if (_options != LyricSearchOptions.FromSettings(SettingsManager.Current)) return "MatchSearchAgain";
-            var lyrics = await search.ResolveCandidateAsync(track, item.Provider, item.Id, token);
+            if (service.CurrentTrack is not { } current || !search.MatchesOriginalTrack(current)) return "MatchTrackChanged";
+            var lyrics = await search.ResolveCandidateAsync(current, item.Provider, item.Id, token);
             token.ThrowIfCancellationRequested();
             if (!service.IsCurrentTrack(track)) return "MatchTrackChanged";
+            if (_options != LyricSearchOptions.FromSettings(SettingsManager.Current)) return "MatchSearchAgain";
             if (lyrics is null || !service.TryApplyMatch(track, lyrics)) return "MatchUnavailable";
             if (!remember) return "MatchApplied";
-            return await service.RememberMatchAsync(track, lyrics) ? "MatchSaved" : "MatchSaveFailed";
-        });
+            return await service.RememberMatchAsync(track, lyrics, token) ? "MatchSaved" : "MatchSaveFailed";
+        }, remember ? "MatchSaving" : "MatchApplying");
     }
 
     private async void RestoreAutoMatch(object sender, RoutedEventArgs e)
@@ -121,25 +168,30 @@ public partial class LyricsPage
             await service.RestoreAutomaticMatchAsync(track, token) ? "MatchRestored" : "MatchFailed");
     }
 
-    private async Task RunMatchOperation(Func<LyricsService, TrackInfo, CancellationToken, Task<string>> operation)
+    private async Task RunMatchOperation(Func<ILyricMatchSession, TrackInfo, CancellationToken, Task<string>> operation,
+        string busyStatus = "MatchWorking")
     {
         if (_request is not null) return;
-        if (_target is not { } track || Service is not { } service || !service.IsCurrentTrack(track))
+        if (_target is not { } track || _matchSession is not { } service || !service.IsCurrentTrack(track))
         {
-            ClearSearch();
-            SetMatchStatus("MatchTrackChanged");
+            ExpireMatch();
             return;
         }
 
         using var request = new CancellationTokenSource();
         _request = request;
         MatchEditor.IsEnabled = false;
-        SetMatchStatus("MatchWorking");
+        SetMatchStatus(busyStatus);
         try
         {
             var message = await operation(service, track, request.Token);
             if (request.IsCancellationRequested) return;
-            if (message is "MatchTrackChanged" or "MatchNoResults" or "MatchSearchAgain" or "MatchRestored")
+            if (message == "MatchTrackChanged" || !service.IsCurrentTrack(track))
+            {
+                ExpireMatch();
+                return;
+            }
+            if (message is "MatchNoResults" or "MatchSearchAgain" or "MatchRestored")
                 ClearSearch();
             SetMatchStatus(message);
         }
@@ -147,11 +199,9 @@ public partial class LyricsPage
         catch (Exception ex)
         {
             NLog.LogManager.GetCurrentClassLogger().Warn(ex, "Manual lyric selection failed");
-            if (!request.IsCancellationRequested)
-            {
-                ClearSearch();
-                SetMatchStatus("MatchFailed");
-            }
+            if (request.IsCancellationRequested) return;
+            ClearSearch();
+            SetMatchStatus("MatchFailed");
         }
         finally
         {
