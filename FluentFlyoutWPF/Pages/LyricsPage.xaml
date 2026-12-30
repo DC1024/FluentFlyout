@@ -200,6 +200,19 @@
                         <CheckBox Content="{DynamicResource LyricsNetease}" IsChecked="{Binding LyricsNeteaseEnabled, Mode=TwoWay}" Margin="0,0,16,4" />
                         <CheckBox Content="{DynamicResource LyricsLrcLib}" IsChecked="{Binding LyricsLrcLibEnabled, Mode=TwoWay}" Margin="0,0,16,4" />
                     </WrapPanel>
+                    <TextBlock x:Name="NeteaseTimingNotice" Text="{DynamicResource LyricsNeteaseTimingNotice}"
+                               TextWrapping="Wrap" FontSize="12" Opacity="0.75" Margin="0,0,0,12">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding LyricsNeteaseEnabled}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <DockPanel Margin="0,0,0,8">
                         <ui:NumberBox DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsMinimumScore, Mode=TwoWay}"
                                       Minimum="30" Maximum="95" SmallChange="1" LargeChange="5" SpinButtonPlacementMode="Compact" />

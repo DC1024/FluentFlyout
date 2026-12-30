@@ -9,7 +9,7 @@
 | 上游 | 本次对齐提交 | 集成范围 |
 |---|---|---|
 | [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout) 的 `master` | [`380e37f`](https://github.com/unchihugo/FluentFlyout/commit/380e37f66992bcd24946e0d6b51962c61ebd116d) | 每 500 ms 检查宿主和已完成的 UIA 查询，空闲时仍每 1.5 秒完整定位。合入多语言更新，波斯语使用从右向左排版。保留本地中文进度模式、键盘设置、品牌和版本配置。 |
-| [ANYNC/TaskbarLyrics](https://github.com/ANYNC/TaskbarLyrics) 的 `main` | [`089ae45`](https://github.com/ANYNC/TaskbarLyrics/commit/089ae455cff5506f4a252637dafb21860e617b14) | 沿用上次基线。 |
+| [ANYNC/TaskbarLyrics](https://github.com/ANYNC/TaskbarLyrics) 的 `main` | [`d87a08d`](https://github.com/ANYNC/TaskbarLyrics/commit/d87a08de5818379cf2cfed434192c8831cafbb3e) | 移植原曲校验和测试。手动匹配在切歌或切换播放器时取消请求、清除过期候选，应用与保存分别提示。按本地固定顺序说明网易云逐字时间缺失时的可选歌词源。 |
 
 ### 2026-12-29 同步记录
 
@@ -106,7 +106,7 @@ git push -u origin HEAD
 ```bash
 cd forks/TaskbarLyrics
 git fetch upstream main
-base=089ae455cff5506f4a252637dafb21860e617b14
+base=d87a08de5818379cf2cfed434192c8831cafbb3e
 git log --oneline "$base"..upstream/main
 git diff "$base"..upstream/main -- TaskbarLyrics.Core/ TaskbarLyrics.Core.Tests/
 ```

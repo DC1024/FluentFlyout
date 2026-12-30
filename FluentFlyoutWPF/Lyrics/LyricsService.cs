@@ -10,6 +10,16 @@ using static WindowsMediaController.MediaManager;
 
 namespace FluentFlyout.Lyrics.Adapter;
 
+internal interface ILyricMatchSession
+{
+    TrackInfo? CurrentTrack { get; }
+    event Action? TrackChanged;
+    bool IsCurrentTrack(TrackInfo track);
+    bool TryApplyMatch(TrackInfo track, ResolvedLyrics lyrics);
+    Task<bool> RememberMatchAsync(TrackInfo track, ResolvedLyrics lyrics, CancellationToken cancellationToken);
+    Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// 歌词功能的装配根：把 Core 层的检索/解析/取帧链路接成一个可启停的整体。
 ///
@@ -29,7 +39,7 @@ namespace FluentFlyout.Lyrics.Adapter;
 /// 而采样是跨进程 COM 调用——用户没开歌词时不该有这份开销。</item>
 /// </list>
 /// </remarks>
-internal sealed class LyricsService : IDisposable
+internal sealed class LyricsService : ILyricMatchSession, IDisposable
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
@@ -157,27 +167,35 @@ internal sealed class LyricsService : IDisposable
     /// </summary>
     public bool IsRunning => !_isDisposed && _pump.IsRunning;
 
-    internal TrackInfo? CurrentTrack => IsRunning ? _sessionProvider.LastTrack : null;
+    public TrackInfo? CurrentTrack => IsRunning ? _sessionProvider.LastTrack : null;
 
-    internal bool IsCurrentTrack(TrackInfo track) =>
+    public event Action? TrackChanged
+    {
+        add => _sessionProvider.TrackChanged += value;
+        remove => _sessionProvider.TrackChanged -= value;
+    }
+
+    public bool IsCurrentTrack(TrackInfo track) =>
         CurrentTrack is { } current &&
         LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track);
 
     // Run on the dispatcher and check again after the asynchronous fetch. The player
     // may have changed tracks while the user was browsing search results.
-    internal bool TryApplyMatch(TrackInfo track, ResolvedLyrics lyrics) =>
+    public bool TryApplyMatch(TrackInfo track, ResolvedLyrics lyrics) =>
         CurrentTrack is { } current &&
         LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track) &&
         _syncService.TryApplyResolvedLyrics(current, lyrics);
 
-    internal async Task<bool> RememberMatchAsync(TrackInfo track, ResolvedLyrics lyrics)
+    public async Task<bool> RememberMatchAsync(TrackInfo track, ResolvedLyrics lyrics, CancellationToken cancellationToken)
     {
-        await _resolvedCache.PrepareAsync(CancellationToken.None);
-        return !_isDisposed && await Task.Run(() =>
-            _resolvedCache.Store(track, lyrics, LyricSourceSelection.ManualCacheContext));
+        await _resolvedCache.PrepareAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsCurrentTrack(track)) return false;
+        return await Task.Run(() =>
+            _resolvedCache.Store(track, lyrics, LyricSourceSelection.ManualCacheContext), cancellationToken);
     }
 
-    internal async Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken)
+    public async Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken)
     {
         await _resolvedCache.PrepareAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -227,6 +245,7 @@ internal sealed class LyricsService : IDisposable
         else
         {
             _pump.Stop();
+            _sessionProvider.SetLastTrack(null);
         }
     }
 
@@ -339,6 +358,7 @@ internal sealed class LyricsService : IDisposable
         }
 
         _isDisposed = true;
+        _sessionProvider.SetLastTrack(null);
 
         // 顺序有讲究：先停泵（不再产生新帧），再拆订阅，
         // 最后释放下游。反过来会让最后一次 Tick 撞上已释放的 syncService。

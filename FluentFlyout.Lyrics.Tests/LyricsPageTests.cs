@@ -3,6 +3,9 @@
 
 using System.Windows;
 using System.Windows.Controls;
+using FluentFlyout.Lyrics.Adapter;
+using FluentFlyout.Lyrics.Models;
+using FluentFlyout.Lyrics.Services;
 using FluentFlyoutWPF.Classes.Converters;
 using FluentFlyoutWPF.Pages;
 using Xunit;
@@ -16,28 +19,277 @@ public sealed class LyricsPageTests
     {
         WpfStaHost.Invoke(() =>
         {
-            var resources = Application.Current.Resources;
-            var pageResources = new ResourceDictionary
-            {
-                [typeof(Wpf.Ui.Controls.InfoBar)] = new Style(typeof(Wpf.Ui.Controls.InfoBar)),
-                ["LyricsColorBrushConverter"] = new LyricsColorBrushConverter(),
-            };
-            resources.MergedDictionaries.Add(pageResources);
-            try
-            {
-                var page = new LyricsPage();
-                Assert.NotNull(page.FindName("LyricsSearchCard"));
-                Assert.NotNull(page.FindName("LyricsMatchCard"));
-                Assert.False(Assert.IsType<StackPanel>(page.FindName("MatchForm")).IsEnabled);
-                Assert.Equal(Visibility.Collapsed, Assert.IsType<StackPanel>(page.FindName("MatchResults")).Visibility);
-                Assert.False(Assert.IsType<CheckBox>(page.FindName("MatchRemember")).IsChecked);
-            }
-            finally
-            {
-                resources.MergedDictionaries.Remove(pageResources);
-            }
-
+            var page = CreatePage();
+            Assert.NotNull(page.FindName("LyricsSearchCard"));
+            Assert.NotNull(page.FindName("LyricsMatchCard"));
+            Assert.False(page.MatchForm.IsEnabled);
+            Assert.Equal(Visibility.Collapsed, page.MatchResults.Visibility);
+            Assert.False(page.MatchRemember.IsChecked);
             return true;
         });
+    }
+
+    [Fact]
+    public void ReloadingAndUnloadingTheFormDetachThePlaybackObserver()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var page = CreatePage();
+            var first = new MatchSession();
+            var next = new MatchSession();
+            first.Provider.SetLastTrack(Original);
+            next.Provider.SetLastTrack(Original with { Title = "New track" });
+            page.BindMatchSession(first);
+            page.BindMatchSession(first);
+            Assert.Equal(1, first.ObserverCount);
+            page.BindMatchSession(next);
+            Assert.Equal(0, first.ObserverCount);
+            Assert.Equal(1, next.ObserverCount);
+            Assert.Equal("New track", page.MatchTitle.Text);
+
+            page.LyricsMatchCard.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            Assert.Equal(0, next.ObserverCount);
+            Assert.False(page.MatchForm.IsEnabled);
+            Assert.Empty(page.MatchTitle.Text);
+            next.Provider.SetLastTrack(null);
+            Assert.Empty(page.MatchStatus.Text);
+            return true;
+        });
+    }
+
+    [Fact]
+    public void NeteaseNoticeFollowsTheSourceSwitch()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var notice = CreatePage().NeteaseTimingNotice;
+            notice.DataContext = new { LyricsNeteaseEnabled = false };
+            Assert.Equal(Visibility.Collapsed, notice.Visibility);
+            notice.DataContext = new { LyricsNeteaseEnabled = true };
+            Assert.Equal(Visibility.Visible, notice.Visibility);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("song")]
+    [InlineData("player")]
+    [InlineData("closed")]
+    public void ChangingPlaybackExpiresCandidatesButLateMetadataDoesNot(string change)
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var page = CreatePage();
+            var session = new MatchSession();
+            session.Provider.SetLastTrack(Original);
+            page.BindMatchSession(session);
+            page.MatchTitle.Text = "User's custom query";
+            page.MatchCandidates.ItemsSource = new[] { "old candidate" };
+            page.MatchRemember.IsChecked = true;
+            page.MatchResults.Visibility = Visibility.Visible;
+
+            session.Provider.SetLastTrack(Original with { SongId = "late", Duration = TimeSpan.FromSeconds(180) });
+            Assert.True(page.MatchForm.IsEnabled);
+            Assert.True(page.MatchRemember.IsChecked);
+            Assert.Equal("User's custom query", page.MatchTitle.Text);
+
+            session.Provider.SetLastTrack(change switch
+            {
+                "song" => Original with { Title = "New track" },
+                "player" => Original with { SourceApp = "Other player" },
+                _ => null
+            });
+            Assert.Equal("changed", page.MatchStatus.Text);
+            Assert.False(page.MatchForm.IsEnabled);
+            Assert.False(page.MatchRemember.IsChecked);
+            Assert.Equal(Visibility.Collapsed, page.MatchResults.Visibility);
+            Assert.Null(page.MatchCandidates.ItemsSource);
+            Assert.Empty(page.MatchTarget.Text);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("MatchWorking")]
+    [InlineData("MatchApplying")]
+    [InlineData("MatchSaving")]
+    public async Task LateCompletionCannotReplaceTheNewTracksStatus(string busyStatus)
+    {
+        var session = new MatchSession { PauseAt = busyStatus };
+        var page = WpfStaHost.Invoke(() =>
+        {
+            var editor = CreatePage();
+            session.Provider.SetLastTrack(Original);
+            editor.BindMatchSession(session);
+            return editor;
+        });
+        var operation = WpfStaHost.Invoke(() => page.SearchMatchAsync(session.CreateRunner));
+        if (busyStatus != "MatchWorking")
+        {
+            await operation.WaitAsync(TimeSpan.FromSeconds(5));
+            operation = WpfStaHost.Invoke(() =>
+            {
+                Assert.Equal(Visibility.Visible, page.MatchResults.Visibility);
+                page.MatchRemember.IsChecked = busyStatus == "MatchSaving";
+                session.Applying = true;
+                return page.ApplyMatchAsync();
+            });
+        }
+
+        try
+        {
+            var token = await session.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            WpfStaHost.Invoke(() =>
+            {
+                Assert.Equal(busyStatus, page.MatchStatus.Text);
+                Assert.False(page.MatchEditor.IsEnabled);
+                session.Provider.SetLastTrack(Original with { Title = "New track" });
+                Assert.True(token.IsCancellationRequested);
+                Assert.Equal("changed", page.MatchStatus.Text);
+                page.BindMatchSession(session);
+                return true;
+            });
+        }
+        finally
+        {
+            session.Finish.TrySetResult();
+        }
+        await operation.WaitAsync(TimeSpan.FromSeconds(5));
+        WpfStaHost.Invoke(() =>
+        {
+            Assert.Equal(busyStatus == "MatchSaving" ? 1 : 0, session.Applied);
+            Assert.Equal(0, session.Saved);
+            Assert.True(page.MatchEditor.IsEnabled);
+            Assert.Equal("New track", page.MatchTitle.Text);
+            Assert.Empty(page.MatchStatus.Text);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditedSearchIsAppliedToTheOriginalSong(bool remember)
+    {
+        var session = new MatchSession();
+        var page = WpfStaHost.Invoke(() =>
+        {
+            var editor = CreatePage();
+            session.Provider.SetLastTrack(Original);
+            editor.BindMatchSession(session);
+            editor.MatchTitle.Text = "Edited title";
+            return editor;
+        });
+        await WpfStaHost.Invoke(() => page.SearchMatchAsync(session.CreateRunner));
+        await WpfStaHost.Invoke(() =>
+        {
+            session.Provider.SetLastTrack(Original with { Duration = TimeSpan.FromSeconds(181), SongId = "late" });
+            page.MatchRemember.IsChecked = remember;
+            return page.ApplyMatchAsync();
+        });
+        WpfStaHost.Invoke(() =>
+        {
+            Assert.Equal(1, session.Applied);
+            Assert.Equal(remember ? 1 : 0, session.Saved);
+            Assert.Equal(remember ? "MatchSaved" : "MatchApplied", page.MatchStatus.Text);
+            return true;
+        });
+    }
+
+    private static readonly TrackInfo Original = new("id", "Song", "Artist", "Album", "Player", TimeSpan.FromMinutes(3));
+
+    private sealed class MatchSession : ILyricMatchSession
+    {
+        public string? PauseAt { get; init; }
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Applying { get; set; }
+        public int Applied { get; private set; }
+        public int Saved { get; private set; }
+        public FluentFlyoutMusicSessionProvider Provider { get; } = new(() => null);
+        public TrackInfo? CurrentTrack => Provider.LastTrack;
+        public int ObserverCount { get; private set; }
+        public event Action? TrackChanged
+        {
+            add
+            {
+                Provider.TrackChanged += value;
+                ObserverCount++;
+            }
+            remove
+            {
+                Provider.TrackChanged -= value;
+                ObserverCount--;
+            }
+        }
+        public bool IsCurrentTrack(TrackInfo track) => CurrentTrack is { } current &&
+            LyricSyncService.BuildStableTrackIdentity(current) == LyricSyncService.BuildStableTrackIdentity(track);
+        public bool TryApplyMatch(TrackInfo track, ResolvedLyrics lyrics)
+        {
+            Assert.Equal(Original, track);
+            Applied++;
+            return true;
+        }
+
+        public async Task<bool> RememberMatchAsync(TrackInfo track, ResolvedLyrics lyrics, CancellationToken cancellationToken)
+        {
+            await PauseAsync("MatchSaving", cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal(Original, track);
+            Saved++;
+            return true;
+        }
+
+        public Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException();
+
+        public LyricDiagnosticRunner CreateRunner(LyricSearchOptions options)
+        {
+            var source = new StubLyricSource(KnownLyricProviders.QQMusic);
+            source.SearchHandler = async (plan, token) =>
+            {
+                await PauseAsync("MatchWorking", token);
+                var track = plan.OriginalTrack;
+                return [new SourceTrackCandidate(source.ProviderId, "candidate", track.Title, track.Artists,
+                    track.Album, track.Duration, plan.Variants[0].Id, new Dictionary<string, string>())];
+            };
+            source.FetchHandler = async (candidate, token) =>
+            {
+                if (Applying) await PauseAsync("MatchApplying", token);
+                return new RawLyricPayload(source.ProviderId, candidate.CandidateId, LyricPayloadFormat.PlainText,
+                    "test line", null, false, false, new Dictionary<string, string>());
+            };
+            return new LyricDiagnosticRunner([source], [], [new PlainTextLyricParser()]);
+        }
+
+        private Task PauseAsync(string phase, CancellationToken token)
+        {
+            if (PauseAt != phase) return Task.CompletedTask;
+            Started.TrySetResult(token);
+            return Finish.Task;
+        }
+    }
+
+    private static LyricsPage CreatePage()
+    {
+        var resources = Application.Current.Resources;
+        var pageResources = new ResourceDictionary
+        {
+            [typeof(Wpf.Ui.Controls.InfoBar)] = new Style(typeof(Wpf.Ui.Controls.InfoBar)),
+            ["LyricsColorBrushConverter"] = new LyricsColorBrushConverter(),
+        };
+        resources.MergedDictionaries.Add(pageResources);
+        try
+        {
+            var page = new LyricsPage();
+            page.MatchStatus.Resources["MatchTrackChanged"] = "changed";
+            foreach (var key in new[] { "MatchWorking", "MatchApplying", "MatchSaving", "MatchSaved", "MatchApplied" })
+                page.MatchStatus.Resources[key] = key;
+            return page;
+        }
+        finally
+        {
+            resources.MergedDictionaries.Remove(pageResources);
+        }
     }
 }
