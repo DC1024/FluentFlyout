@@ -51,9 +51,8 @@ public partial class TaskbarWindow : Window
     /// <summary>
     /// 任务栏占用区间的缓存有效期。
     ///
-    /// <c>GetTaskbarXamlElementRect</c> 走的是跨进程 UIA 查询，单次最多等
-    /// 1000ms（找元素）+ 500ms（取矩形）。<c>UpdatePosition</c> 由 1.5s 定时器
-    /// 和每次换歌触发，再叠加歌词换行就是高频路径——必须缓存。
+    /// <c>GetTaskbarXamlElementRect</c> 异步查询 Explorer。换歌和歌词换行
+    /// 可能密集触发布局，同一批元素的占用区间可以短暂复用。
     /// 500ms 与 TaskbarLyrics 的 <c>RefreshInterval</c> 一致。
     /// </summary>
     private static readonly TimeSpan OccupiedCacheLifetime = TimeSpan.FromMilliseconds(500);
@@ -96,7 +95,7 @@ public partial class TaskbarWindow : Window
     /// </summary>
     private string _lastResolutionLogKey = string.Empty;
 
-    /// <summary>上一次「目标屏没有任务栏」告警对应的设备路径，用于判重（该路径每 1.5s 会被重查一次）。</summary>
+    /// <summary>上一次「目标屏没有任务栏」告警对应的设备路径，用于判重（该路径在空闲时也会周期性重查）。</summary>
     private string? _lastMissingTaskbarWarning;
 
     /// <summary>当前显示器数量，供「只有一条任务栏时不用找第二块」的短路判断。</summary>
@@ -177,13 +176,13 @@ public partial class TaskbarWindow : Window
     /// 表现为整条任务栏点不动、小组件也不再更新。现在改成「完成即用」。
     /// </remarks>
     private readonly Dictionary<string, Task<XamlProbeResult>> _pendingAutomationTasks = [];
+    private readonly HashSet<string> _reportedProbeChanges = [];
 
     /// <summary>
     /// 上一次真正据以排版过的元素矩形，按元素名分。
     /// </summary>
     /// <remarks>
-    /// 只用于判断「新拿到的矩形有没有变」。没变就不叫醒重排——
-    /// 探测是 1.5s 心跳发起的，每次都重排会把重排预算吃光，小组件也会每 1.5s 抖一下。
+    /// 既用于检测几何变化，也在异步探测期间为布局提供上一次有效的边界。
     /// </remarks>
     private readonly Dictionary<string, Rect> _lastAppliedElementRects = [];
 
@@ -201,7 +200,7 @@ public partial class TaskbarWindow : Window
     /// 与这次修复的目的正好相反。
     /// </para>
     /// <para>
-    /// 500ms 比 1.5s 的心跳更密，冷却不是瓶颈；它只是把帧驱动的洪峰削平。
+    /// 常规计时器和事件触发的重排共享这段冷却时间。
     /// </para>
     /// </remarks>
     private static readonly TimeSpan ProbeCooldown = TimeSpan.FromMilliseconds(500);
@@ -218,7 +217,7 @@ public partial class TaskbarWindow : Window
     /// </summary>
     private readonly record struct XamlProbeResult(bool Found, Rect Rect, AutomationElement? Element, long ElapsedMs);
 
-    private static readonly TimeSpan NormalUpdateInterval = TimeSpan.FromMilliseconds(500);
+    private readonly TaskbarPositionPoll _positionPoll = new();
     private static readonly TimeSpan RetryUpdateInterval = TimeSpan.FromMilliseconds(400);
 
     private readonly TaskbarAutoHide _autoHide;
@@ -246,8 +245,8 @@ public partial class TaskbarWindow : Window
         _autoHide = new TaskbarAutoHide(() => SettingsManager.Current.TaskbarWidgetAutoHide,
             visible => Visibility = visible ? Visibility.Visible : Visibility.Collapsed);
         _timer = new DispatcherTimer();
-        _timer.Interval = NormalUpdateInterval;
-        _timer.Tick += (s, e) => UpdatePosition(RepositionReason.Timer);
+        _timer.Interval = TaskbarPositionPoll.Interval;
+        _timer.Tick += (s, e) => PollPosition();
         _timer.Start();
 
         Show();
@@ -342,7 +341,7 @@ public partial class TaskbarWindow : Window
         _mainWindow.UpdateLyricsTrayMenu(active);
 
         // 对齐方式切换会改变歌词的宽度策略（非左对齐时撑满可用预算），
-        // 必须无条件重排一次。不能靠 1.5s 的定时器兜底：那期间用户
+        // 必须无条件重排一次。不能等下一次空闲刷新：那期间用户
         // 已经把「居中」点下去了，看到的却还是左对齐，会以为设置没生效。
         Widget.WidgetWidthStrategyChanged += (_, _) =>
             Dispatcher.BeginInvoke(() => UpdatePosition(RepositionReason.WidthStrategy), DispatcherPriority.Background);
@@ -573,7 +572,7 @@ public partial class TaskbarWindow : Window
     /// 目标屏上没有可挂的任务栏时留一条日志，**同一块屏只留一次**。
     /// </summary>
     /// <remarks>
-    /// 这条路径由 1.5s 定时器反复走到，不判重的话日志会被刷满，
+    /// 这条路径由定时器反复走到，不判重的话日志会被刷满，
     /// 真正有用的信息反而被埋掉。
     /// </remarks>
     private void WarnMissingTaskbarOnTarget(MonitorRef target)
@@ -629,6 +628,7 @@ public partial class TaskbarWindow : Window
     {
         _isClosing = true;
         _timer.Stop();
+        _autoHide.Cancel();
         Widget.StopPlaybackProgress();
 
         try
@@ -708,12 +708,12 @@ on_error:
     /// </summary>
     /// <remarks>
     /// 分来源而不是只数总数，是因为「超了」这个事实本身不足以定位问题：
-    /// 定时器心跳是既有的固定开销（1.5s → 40 次/分），真正会失控的是事件驱动的
+    /// 空闲时完整布局维持原有频率（1.5s → 40 次/分），真正会失控的是事件驱动的
     /// 那几路。日志里带上来源次数，才看得出该去改谁。
     /// </remarks>
     private enum RepositionReason
     {
-        /// <summary>1.5s 定时器心跳。属于基线，不计入预算。</summary>
+        /// <summary>定时器触发的定位。属于基线，不计入预算。</summary>
         Timer,
 
         /// <summary>歌词/对齐等宽度策略变化（<c>WidgetWidthStrategyChanged</c>）。</summary>
@@ -739,6 +739,45 @@ on_error:
         /// 一旦它出现在 <c>Summarize()</c> 的前排，说明元素矩形在反复抖动。
         /// </remarks>
         WidgetProbe,
+    }
+
+    private void PollPosition()
+    {
+        if (_isClosing || MainWindow.ExplorerRestarting || MainWindow.DisplayChanging)
+            return;
+
+        // A missing or detached host must still take the full recovery path.
+        var host = _lastTaskbarHandle;
+        if (_timer.Interval == TaskbarPositionPoll.Interval && host != IntPtr.Zero &&
+            GetWindowRect(host, out var rect) && GetParent(new WindowInteropHelper(this).Handle) == host)
+        {
+            var bounds = new TaskbarPositionPoll.Host(host, rect.Left, rect.Top, rect.Right, rect.Bottom, GetDpiForWindow(host));
+            if (!_positionPoll.ShouldRefresh(Stopwatch.GetElapsedTime(_repositionClockStart), bounds, HasChangedProbe()))
+                return;
+        }
+
+        UpdatePosition(RepositionReason.Timer);
+    }
+
+    private bool HasChangedProbe()
+    {
+        bool changed = false;
+        foreach (var (name, pending) in _pendingAutomationTasks)
+        {
+            // A settings change can make a completed probe irrelevant. It may
+            // wake layout once, but must not turn every idle tick into a resize.
+            if (!pending.IsCompletedSuccessfully || _reportedProbeChanges.Contains(name)) continue;
+            var result = pending.Result;
+            bool hadBounds = _lastAppliedElementRects.TryGetValue(name, out var previous);
+            bool hasBounds = result.Found && !result.Rect.IsEmpty;
+            if (hadBounds != hasBounds || (hasBounds && previous != result.Rect))
+            {
+                _reportedProbeChanges.Add(name);
+                changed = true;
+            }
+        }
+        if (changed) _occupiedSnapshot = null;
+        return changed;
     }
 
     private void UpdatePosition(RepositionReason reason = RepositionReason.Timer)
@@ -795,7 +834,7 @@ on_error:
                 EnsureTaskbarChildStyle(interop.Handle);
                 if (ParentToTaskbar(interop.Handle, taskbarHandle))
                 {
-                    _timer.Interval = NormalUpdateInterval;
+                    _timer.Interval = TaskbarPositionPoll.Interval;
                 }
                 else
                 {
@@ -869,11 +908,13 @@ on_error:
 
         _lastTaskbarHandle = taskbarHandle;
         _lastAutomationMonitor = selectedMonitor;
+        _occupiedSnapshot = null;
         _trayHandle = IntPtr.Zero;
         _widgetElement = null;
         _trayElement = null;
         _taskbarFrameElement = null;
         _pendingAutomationTasks.Clear();
+        _reportedProbeChanges.Clear();
         // 换了任务栏，上一次据以排版的矩形就不再可比——
         // 不清掉的话新任务栏第一次探测出的矩形会被当成「没变」，重排被白白抑制。
         _lastAppliedElementRects.Clear();
@@ -894,7 +935,7 @@ on_error:
     }
 
     /// <summary>
-    /// 设置里的目标显示器变了：立刻按新目标重排，不等 1.5s 定时器。
+    /// 设置里的目标显示器变了：立刻按新目标重排，不等下一次轮询。
     /// </summary>
     /// <remarks>
     /// 刻意**不走** <c>MainWindow.UpdateTaskbar</c>：那条路会顺手重刷一遍媒体 UI
@@ -912,7 +953,7 @@ on_error:
     }
 
     /// <summary>
-    /// Explorer 恢复之后叫醒一次重排，别干等下一个 1.5s 心跳。
+    /// Explorer 恢复之后叫醒一次重排，不必等下一次轮询。
     /// </summary>
     /// <remarks>
     /// 由 <c>MainWindow</c> 在放开 <c>ExplorerRestarting</c> 闸门时调用。
@@ -1090,7 +1131,7 @@ on_error:
     /// <para>
     /// 拿不到显示器信息时返回 false，也就是保持改动前的行为（按右侧处理）。
     /// 这条回退是刻意的：镜像只影响排版朝向，判断不出来时宁可不翻，
-    /// 也不要让一整块歌词在边界情况下每隔 1.5 秒来回翻一次。
+    /// 也不要让一整块歌词在边界情况下随定时刷新来回翻转。
     /// </para>
     /// </remarks>
     private static bool IsTaskbarFlushLeft(IntPtr taskbarHandle, RECT taskbarRect)
@@ -1515,9 +1556,7 @@ on_error:
     /// 而不是作为禁区把空隙切开。
     /// </para>
     /// <para>
-    /// 缓存 500ms。这两块位置的查询全部走跨进程 UIA，单次最坏 1.5s；
-    /// <c>UpdatePosition</c> 由 1.5s 定时器 + 每次换歌 + 歌词换行触发，
-    /// 不缓存会直接把任务栏拖死（见落点文档 3.1 节）。
+    /// 缓存 500ms，避免换歌和歌词换行时重复查询跨进程 UIA 元素。
     /// </para>
     /// </remarks>
     private IReadOnlyList<TaskbarInterval>? GetOccupiedIntervals(IntPtr taskbarHandle, RECT taskbarRect, bool isVertical)
@@ -1732,9 +1771,8 @@ on_error:
     /// 这正是用户报的那个现象。
     /// </para>
     /// <para>
-    /// 现在分三步：没在途的就起一个（不等）、在途且没做完就按「这轮拿不到」处理、
-    /// 在途且做完了就收割。收割到**变化过的**矩形才叫醒一次重排，所以稳态下
-    /// 每 1.5s 仍是每元素一次查询——与改动前完全相同的流量，只是不再有同步等待。
+    /// 发起探测和等待结果时都沿用上一轮有效矩形，避免布局在默认位置和实际位置之间跳动。
+    /// 新结果确认元素消失或任务栏更换时丢弃旧值。
     /// </para>
     /// </remarks>
     private (bool, Rect) GetTaskbarXamlElementRect(IntPtr taskbarHandle, ref AutomationElement? elementCache, string elementName)
@@ -1807,13 +1845,14 @@ on_error:
                 if (!result.Found || result.Rect == Rect.Empty)
                 {
                     elementCache = null; // widget shown before but most likely disabled now
-                    _lastAppliedElementRects.Remove(elementName);
+                    if (_lastAppliedElementRects.Remove(elementName)) _occupiedSnapshot = null;
                     return (false, Rect.Empty);
                 }
 
                 if (!_lastAppliedElementRects.TryGetValue(elementName, out var lastApplied) || lastApplied != result.Rect)
                 {
                     _lastAppliedElementRects[elementName] = result.Rect;
+                    _occupiedSnapshot = null;
                     ScheduleRepositionAfterProbe();
                 }
 
@@ -1833,6 +1872,8 @@ on_error:
 
             _lastProbeStarted[elementName] = probeStarted;
             StartElementProbe(taskbarHandle, elementName, elementCache);
+            if (TryGetCachedElementRect(elementName, out var lastKnown))
+                return (true, lastKnown);
         }
         catch (Exception ex)
         {
@@ -1858,6 +1899,7 @@ on_error:
     private void StartElementProbe(IntPtr taskbarHandle, string elementName, AutomationElement? knownElement)
     {
         long started = Stopwatch.GetTimestamp();
+        _reportedProbeChanges.Remove(elementName);
 
         _pendingAutomationTasks[elementName] = Task.Run(() =>
         {
@@ -1934,6 +1976,7 @@ on_error:
         _trayElement = null;
         _taskbarFrameElement = null;
         _pendingAutomationTasks.Clear();
+        _reportedProbeChanges.Clear();
         _lastAppliedElementRects.Clear();
         _lastProbeStarted.Clear();
         base.OnClosed(e);
