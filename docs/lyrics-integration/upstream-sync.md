@@ -210,12 +210,12 @@ https_proxy=http://127.0.0.1:7897 git -c http.version=HTTP/1.1 push ...
 
 | 层级 | 触发 | 内容 | 耗时 |
 |---|---|---|---|
-| L1 | 每次 push / PR | J1 探针、J2 双 RID 编译、J3 测试、dotnet-format | ~3 min |
-| L2 | 合并到 master | L1 全部 + 上游自带的构建/发布流程 | ~10 min |
-| L3 | 发版前手动 | 打包 MSIX、实机验证 | 手工 |
+| L1 | 每个 PR | J1 探针、J2 x64 编译、J3 单测、J4 视觉验收、dotnet-format | ~3 min |
+| L2 | 推送到 master 且匹配 `verify.yml` 的路径 | J1 至 J4，J2 同时编译 x64 和 ARM64 | ~3 min |
+| L3 | 手动运行 `verify` | J1 至 J4，`run_arm64` 默认勾选，取消后 J2 只编译 x64 | ~3 min |
 
-L1 的 `CLAAssistant` 在 fork 上**永远失败**——它依赖上游的 secrets 和 CLA 服务配置。
-这是预期行为，不影响合并（ruleset 只要求 J1 和 J2 win-x64）。
+主分支保护规则要求 `J1 兼容性探针` 和 `J2 Core 编译 (win-x64)`。
+`run_arm64` 只控制 Core 编译矩阵。需要 ARM64 便携包时，单独在 `build-portable` 中勾选 `upload_arm64`。
 
 ---
 
