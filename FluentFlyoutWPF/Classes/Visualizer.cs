@@ -247,11 +247,12 @@ namespace FluentFlyoutWPF.Classes
                     _fftPos = 0;
                     _lastUpdateTime = DateTime.MinValue;
                     _lastDataAvailableUtc = DateTime.UtcNow;
-                    Array.Clear(_barValues);
                     _captureWatchdog = new System.Timers.Timer(500) { AutoReset = false };
                     _captureWatchdog.Elapsed += OnCaptureTimeout;
                     capture.DataAvailable += OnDataAvailable;
                     capture.RecordingStopped += OnRecordingStopped;
+                    // A silent device may never deliver a first buffer to replace the previous image.
+                    ShowIdleFrame();
                 }
                 capture.StartRecording();
             }
@@ -262,17 +263,21 @@ namespace FluentFlyoutWPF.Classes
             }
         }
 
+        private void ShowIdleFrame()
+        {
+            Array.Clear(_barValues);
+            var settings = SettingsManager.Current;
+            settings.TaskbarVisualizerHasContent = settings.TaskbarVisualizerBaseline && !settings.TaskbarVisualizerBaselineAutoHide;
+            UpdateBitmap();
+        }
+
         private void OnCaptureTimeout(object? sender, System.Timers.ElapsedEventArgs e)
         {
             TimeSpan silenceFor;
             lock (_frameLock)
             {
                 if (_capture is null || sender != _captureWatchdog) return;
-                Array.Clear(_barValues);
-                UpdateBitmap();
-
-                if (!SettingsManager.Current.TaskbarVisualizerBaseline || SettingsManager.Current.TaskbarVisualizerBaselineAutoHide)
-                    SettingsManager.Current.TaskbarVisualizerHasContent = false;
+                ShowIdleFrame();
                 silenceFor = DateTime.UtcNow - _lastDataAvailableUtc;
             }
 
@@ -323,6 +328,7 @@ namespace FluentFlyoutWPF.Classes
             DisposeAudioResource(capture);
             DisposeAudioResource(_renderDevice);
             _renderDevice = null;
+            if (capture is not null) SettingsManager.Current.TaskbarVisualizerHasContent = false;
         }
 
         private static void DisposeAudioResource(IDisposable? resource)

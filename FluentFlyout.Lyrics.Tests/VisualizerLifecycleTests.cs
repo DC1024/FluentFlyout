@@ -37,6 +37,28 @@ public sealed class VisualizerLifecycleTests
     }
 
     [Fact]
+    public void RestartWithoutAudioDoesNotShowTheLastRenderedFrame()
+    {
+        OnDispatcher(() =>
+        {
+            var silent = new TestInput { SendOnStart = false };
+            var sources = new Queue<TestInput>([new TestInput(), silent]);
+            using var visualizer = new Visualizer(sources.Dequeue);
+            visualizer.Start();
+            Assert.True(HasPixels(visualizer));
+
+            visualizer.Stop();
+            visualizer.Start();
+            Assert.False(HasPixels(visualizer));
+            Assert.False(SettingsManager.Current.TaskbarVisualizerHasContent);
+
+            silent.SendQueuedFrame();
+            Assert.True(HasPixels(visualizer));
+            Assert.True(SettingsManager.Current.TaskbarVisualizerHasContent);
+        });
+    }
+
+    [Fact]
     public void StoppedStreamCannotDrawOrFeedItsReplacement()
     {
         OnDispatcher(() =>
