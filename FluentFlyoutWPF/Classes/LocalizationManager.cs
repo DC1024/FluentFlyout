@@ -70,6 +70,26 @@ public static class LocalizationManager
     // readonly property to access supported languages
     public static Dictionary<string, string> SupportedLanguages => _supportedLanguages;
 
+    // WPF normally falls back to the English dictionary. These callers also
+    // need usable text while resources are unavailable or have the wrong type.
+    internal static string GetText(string key, string fallback) =>
+        Application.Current?.TryFindResource(key) is string text && !string.IsNullOrWhiteSpace(text)
+            ? text
+            : fallback;
+
+    internal static string FormatText(string key, string fallback, params object[] args)
+    {
+        try
+        {
+            return string.Format(CultureInfo.CurrentCulture, GetText(key, fallback), args);
+        }
+        catch (FormatException ex)
+        {
+            Logger.Warn(ex, "Invalid format in text resource {Key}", key);
+            return string.Format(CultureInfo.CurrentCulture, fallback, args);
+        }
+    }
+
     public static void ApplyLocalization()
     {
         string culture;

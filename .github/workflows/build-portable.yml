@@ -90,9 +90,7 @@ jobs:
           $skip = $isArm -and (-not $wantArm)
           "skip=$($skip.ToString().ToLower())" >> $env:GITHUB_OUTPUT
 
-      # 主工程有 36 条既有警告（基线），不加 -warnaserror，
-      # 否则这个工作流会因为与歌词无关的历史警告永远红。
-      # 质量门槛由 verify.yml 的 J1/J2/J3 负责。
+      # verify.yml 已用 -warnaserror 检查常规 Release 配置下的 WPF 主工程。
       - name: 发布
         if: steps.skip.outputs.skip != 'true'
         run: >
