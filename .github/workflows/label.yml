@@ -1,22 +1,54 @@
-# This workflow will triage pull requests and apply a label based on the
-# paths that are modified in the pull request.
-#
-# To use this workflow, you will need to set up a .github/labeler.yml
-# file with configuration.  For more information, see:
-# https://github.com/actions/labeler
-
 name: Labeler
-on: [pull_request_target]
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  # Fork and Dependabot PRs have read-only tokens. Use the default branch's
+  # workflow for these PRs, without checking out code or reading artifacts.
+  workflow_run:
+    workflows: [verify]
+    types: [requested]
 
 jobs:
   label:
-
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.id == github.event.repository.id &&
+       github.actor != 'dependabot[bot]') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       (github.event.workflow_run.head_repository.id != github.event.repository.id ||
+        github.event.workflow_run.actor.login == 'dependabot[bot]'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
 
     steps:
-    - uses: actions/labeler@v6
-      with:
-        repo-token: "${{ secrets.GITHUB_TOKEN }}"
+      # workflow_run.pull_requests can be empty for forks. Only label open
+      # PRs that still point to the exact repository, branch and commit.
+      - name: Resolve read-only PRs
+        if: github.event_name == 'workflow_run'
+        id: resolve
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          result-encoding: string
+          script: |
+            const run = context.payload.workflow_run;
+            const source = run.head_repository;
+            if (!source || !run.head_branch) return '';
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...context.repo,
+              state: 'open',
+              head: source.owner.login + ':' + run.head_branch,
+              per_page: 100
+            });
+            return pulls.filter(pr => pr.head.repo?.id === source.id &&
+              pr.head.ref === run.head_branch && pr.head.sha === run.head_sha)
+              .map(pr => pr.number).join('\n');
+
+      - name: Label changed files
+        if: github.event_name == 'pull_request' || steps.resolve.outputs.result != ''
+        uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d # v6
+        with:
+          pr-number: ${{ github.event.pull_request.number || steps.resolve.outputs.result }}
