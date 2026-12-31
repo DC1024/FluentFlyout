@@ -19,6 +19,11 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Refresh the tray bounds when Explorer replaces the notification area. Keep the widget and
+  spectrum within a free span that avoids Start, search, app buttons and the tray
+- Point portable users to Actions builds and this changelog. Show a separate message when no
+  release notes are available so opening settings again does not repeat a network error
+
 - Cancel obsolete manual searches when playback changes, including a search closed during metadata mapping.
   Keep the original track when editing search text or receiving late duration updates
 - Keep the last valid taskbar element bounds visible while a new UI Automation request is pending
