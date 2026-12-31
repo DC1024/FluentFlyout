@@ -148,7 +148,12 @@ dotnet test FluentFlyout.Lyrics.Tests/FluentFlyout.Lyrics.Tests.csproj -c Releas
 总计: 9/9 通过
 ```
 
-V9 的 3/4 是**预期结果**：四个源里有一个在当前网络环境下不可达，不属于移植缺陷。
+上面是归档仓库的历史结果。旧版 V9 只查本地程序集，`3/4` 是因为找不到已弃用的
+`QQMusic.SearchSongResponse`，旧探针只计数，漏报了失败。它没有发出网络请求。
+
+当前 V9 通过与应用共用的工厂加载全部五个适配器。QQ 音乐和 QQ 音乐 V2 使用各自的客户端，
+酷狗、网易云和 LRCLIB 还需加载 Lyricify 对应的 API 与数据类型。缺少适配器或必要类型时，
+`results.json` 中 V9 失败，探针返回 `1`。在线服务的实时可用性需要单独联网验证。
 
 ---
 

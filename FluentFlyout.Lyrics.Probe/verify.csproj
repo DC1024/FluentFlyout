@@ -12,6 +12,6 @@
     <SelfContained>false</SelfContained>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Lyricify.Lyrics.Helper" Version="0.2.0" />
+    <ProjectReference Include="..\FluentFlyout.Lyrics\FluentFlyout.Lyrics.csproj" />
   </ItemGroup>
 </Project>

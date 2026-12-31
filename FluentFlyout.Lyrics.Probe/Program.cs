@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using FluentFlyout.Lyrics.Probe;
+using FluentFlyout.Lyrics.Services;
 using Lyricify.Lyrics.Decrypter.Qrc;
 using Lyricify.Lyrics.Parsers;
 using KrcDecrypter = Lyricify.Lyrics.Decrypter.Krc.Decrypter;
@@ -168,20 +170,9 @@ Check("V8", "依赖链版本核对（Newtonsoft.Json / SharpZipLib）", () =>
     return asms.Count == 0 ? "未加载（按需加载）" : string.Join(", ", asms);
 });
 
-// ---------- V9 网络源可用性（轻量探活） ----------
-Check("V9", "在线搜索器类型可加载（QQ/网易/酷狗/LRCLIB）", () =>
-{
-    var types = new[]
-    {
-        "Lyricify.Lyrics.Providers.Web.QQMusic.SearchSongResponse",
-        "Lyricify.Lyrics.Providers.Web.Netease.Song",
-        "Lyricify.Lyrics.Providers.Web.Kugou.SearchSongResponse",
-        "Lyricify.Lyrics.Providers.Web.LRCLIB.SearchResultItem",
-    };
-    var asm = typeof(QrcParser).Assembly;
-    var found = types.Select(t => asm.GetType(t) is not null).ToList();
-    return $"loaded=[{string.Join(", ", found)}]  ({found.Count(x => x)}/{types.Length})";
-});
+// ---------- V9 离线检查应用使用的在线歌词源，不发出网络请求 ----------
+Check("V9", "在线歌词源适配器及依赖（离线）", () =>
+    OnlineSourceProbe.Verify(OnlineLyricSources.Create(), typeof(QrcParser).Assembly.GetType));
 
 // ---------- 输出 ----------
 Console.WriteLine();

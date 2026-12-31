@@ -36,6 +36,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\FluentFlyout.Lyrics.Probe\OnlineSourceProbe.cs" Link="TestSupport\OnlineSourceProbe.cs" />
     <ProjectReference Include="..\FluentFlyout.Lyrics\FluentFlyout.Lyrics.csproj" />
     <ProjectReference Include="..\FluentFlyoutWPF\FluentFlyout.csproj" />
   </ItemGroup>

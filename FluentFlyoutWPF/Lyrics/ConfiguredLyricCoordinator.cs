@@ -48,18 +48,8 @@ internal readonly record struct LyricSearchOptions(
             settings.LyricsQqMusicV2Enabled, settings.LyricsKugouEnabled, settings.LyricsNeteaseEnabled,
             settings.LyricsLrcLibEnabled);
 
-    private List<ILyricSource> CreateSources()
-    {
-        // Only instantiate enabled sources, including for refreshes of old manual selections.
-        List<ILyricSource> sources = [];
-        if (QqMusic) sources.Add(new QqMusicLyricSource());
-        if (QqMusicV2) sources.Add(new QqMusicV2LyricSource());
-        if (Kugou) sources.Add(new KugouLyricSource());
-        if (Netease) sources.Add(new NeteaseLyricSource());
-        if (LrcLib) sources.Add(new LrcLibLyricSource());
-
-        return sources;
-    }
+    private List<ILyricSource> CreateSources() =>
+        [.. OnlineLyricSources.Create(QqMusic, QqMusicV2, Kugou, Netease, LrcLib)];
 
     internal LyricDiagnosticRunner CreateSearch()
     {
