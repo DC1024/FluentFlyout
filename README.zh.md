@@ -100,27 +100,28 @@ FluentFlyout Lyrics 是 [FluentFlyout](https://github.com/unchihugo/FluentFlyout
 
 ## 安装 📥
 
-这个分支不发布 Microsoft Store 版本，也没有签名的 MSIX。三条路：
+这个分支提供便携测试包。运行前请安装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0)。项目的改动记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-### 1. 下载构建好的便携包（推荐）
+### 1. 从 GitHub Actions 下载
 
-从[最新发布](https://github.com/DC1024/FluentFlyout/releases/latest)下载 `FluentFlyoutLyrics-portable-win-x64.zip`（[直链](https://github.com/DC1024/FluentFlyout/releases/latest/download/FluentFlyoutLyrics-portable-win-x64.zip)），解压后双击 `FluentFlyoutLyrics.exe`。
+1. 登录 GitHub，打开[便携版构建工作流](https://github.com/DC1024/FluentFlyout/actions/workflows/build-portable.yml)，选择 `master` 分支上最近一次成功的运行。核对提交号，确认包含你需要的改动。
+2. 在运行页面底部的 **Artifacts** 中下载 `FluentFlyoutLyrics-portable-win-x64`。
+3. 解压下载的文件。如果里面还有 `FluentFlyoutLyrics-portable-win-x64.zip`，再解压一次。保留整个目录，运行其中的 `FluentFlyoutLyrics.exe`。
 
-需要 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0)。
-
-想比最近一次发布更新？每次推送 `master` 也会构建同样的 zip，去[便携版构建工作流](https://github.com/DC1024/FluentFlyout/actions/workflows/build-portable.yml)取即可。那条路要登录 GitHub，且产物 30 天过期，所以推荐走发布页。
+测试包保留 30 天。`master` 上只有歌词核心、WPF 应用或便携版工作流的相关路径发生变化时才自动构建，也可手动触发。若没有可用的测试包，或想使用最新提交，请按下节自行编译。
 
 ### 2. 自己编译
+
+安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 和 Git 后，在 PowerShell 中执行以下命令。`GitHub Release` 是便携版的本地构建配置。
 
 ```powershell
 git clone https://github.com/DC1024/FluentFlyout.git
 cd FluentFlyout
-dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x64 --self-contained false
+dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x64 --self-contained false -o ./portable
+.\portable\FluentFlyoutLyrics.exe
 ```
 
-必须用 `GitHub Release` 配置——它定义了 `GITHUB_RELEASE` 编译符号，许可证管理靠它跳过 Store 授权检查。用普通的 `Release` 编译出来会去连 Store 找一个你根本没有的授权。
-
-### 3. 从原版迁过来
+### 从原版迁移
 
 设置仍放在 `%APPDATA%\FluentFlyout`。程序沿用原来的单例互斥量，自动导入旧版歌词匹配结果。
 

@@ -17,7 +17,10 @@ namespace FluentFlyout.Lyrics.Layout;
 public readonly record struct TaskbarWidthBudgetResult(
     double Width,
     WidthBudgetOutcome Outcome,
-    TaskbarInterval Placement);
+    TaskbarInterval Placement)
+{
+    internal TaskbarInterval Gap { get; init; }
+}
 
 /// <summary>宽度预算的求解结果分类。</summary>
 public enum WidthBudgetOutcome
@@ -88,6 +91,16 @@ public static class TaskbarWidthBudget
         double taskbarLength,
         double preferredStart,
         IReadOnlyList<TaskbarInterval>? occupied)
+        => Resolve(desiredWidth, fallbackWidth, taskbarLength, preferredStart, occupied,
+            TaskbarFreeSpaceLayout.MinimumDisplayLength);
+
+    internal static TaskbarWidthBudgetResult Resolve(
+        double desiredWidth,
+        double fallbackWidth,
+        double taskbarLength,
+        double preferredStart,
+        IReadOnlyList<TaskbarInterval>? occupied,
+        double minimumLength)
     {
         // 理想宽度不合法：直接用兜底值。这种情况通常是「首帧还没到」，
         // 报 0 会让上层把面板压成 0 宽。
@@ -117,7 +130,10 @@ public static class TaskbarWidthBudget
                 desiredWidth,
                 preferredStart,
                 occupied,
-                out var placement))
+                out var placement,
+                out var gap,
+                TaskbarFreeSpaceLayout.DefaultSafetyGap,
+                minimumLength))
         {
             return new TaskbarWidthBudgetResult(fallbackWidth, WidthBudgetOutcome.NoUsableGap, default);
         }
@@ -128,6 +144,7 @@ public static class TaskbarWidthBudget
         return new TaskbarWidthBudgetResult(
             Math.Min(placement.Length, desiredWidth),
             WidthBudgetOutcome.Placed,
-            placement);
+            placement)
+        { Gap = gap };
     }
 }

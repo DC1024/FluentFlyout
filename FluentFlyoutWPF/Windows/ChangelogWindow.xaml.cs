@@ -48,6 +48,15 @@ public partial class ChangelogWindow : FluentWindow
                 return;
             }
 
+            if (feed.Releases.Count == 0)
+            {
+                // A portable build can be newer even when the repository has
+                // no releases. Acknowledge this version once, never on errors.
+                ShowStatus("ChangelogNoReleaseText");
+                RecordViewedVersion();
+                return;
+            }
+
             foreach (var release in feed.Releases)
             {
                 var item = new NavigationViewItem
@@ -74,7 +83,7 @@ public partial class ChangelogWindow : FluentWindow
         catch (Exception ex)
         {
             Logger.Error(ex, "Failed to load changelog releases");
-            ShowLoadError();
+            ShowStatus("ChangelogLoadFailedText");
         }
     }
 
@@ -121,12 +130,7 @@ public partial class ChangelogWindow : FluentWindow
             cancellation.Token.ThrowIfCancellationRequested();
             StatusPanel.Visibility = Visibility.Collapsed;
 
-            if (!_versionRecorded && ChangelogService.HasUnseenUpdate(_currentVersion, _lastViewedVersion))
-            {
-                SettingsManager.Current.LastViewedChangelogVersion = _currentVersion;
-                SettingsManager.SaveSettings();
-                _versionRecorded = true;
-            }
+            RecordViewedVersion();
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -135,7 +139,7 @@ public partial class ChangelogWindow : FluentWindow
         {
             Logger.Error(ex, "Failed to render changelog release {0}", release.Version);
             ReleaseContentScroll.Visibility = Visibility.Collapsed;
-            ShowLoadError();
+            ShowStatus("ChangelogLoadFailedText");
         }
         finally
         {
@@ -178,11 +182,21 @@ public partial class ChangelogWindow : FluentWindow
         }
     }
 
-    private void ShowLoadError()
+    private void RecordViewedVersion()
+    {
+        if (_versionRecorded || !ChangelogService.HasUnseenUpdate(_currentVersion, _lastViewedVersion))
+            return;
+
+        SettingsManager.Current.LastViewedChangelogVersion = _currentVersion;
+        SettingsManager.SaveSettings();
+        _versionRecorded = true;
+    }
+
+    private void ShowStatus(string resourceKey)
     {
         LoadingRing.Visibility = Visibility.Collapsed;
         StatusPanel.Visibility = Visibility.Visible;
-        StatusText.Text = Application.Current.TryFindResource("ChangelogLoadFailedText")?.ToString();
+        StatusText.SetResourceReference(System.Windows.Controls.TextBlock.TextProperty, resourceKey);
         OpenOnlineButton.Visibility = Visibility.Visible;
     }
 

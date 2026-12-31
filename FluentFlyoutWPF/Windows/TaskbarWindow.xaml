@@ -15,10 +15,12 @@
         Background="Transparent"
         TextOptions.TextRenderingMode="ClearType" TextOptions.TextFormattingMode="Ideal"
         FontFamily="{Binding FontFamily}"
-        FlowDirection="{Binding FlowDirection}"
+        FlowDirection="LeftToRight"
         Loaded="Window_Loaded" Visibility="Collapsed" d:Visibility="Visible"
         xmlns:viewModels="clr-namespace:FluentFlyoutWPF.ViewModels"
 		d:DataContext="{d:DesignInstance viewModels:UserSettings}">
+    <!-- The native hit region and Canvas share physical left-to-right coordinates.
+         TaskbarWidgetControl still binds its own content to the selected language. -->
     <Canvas Name="WidgetCanvas" Background="Transparent">
 		<controls:TaskbarVisualizerControl x:Name="TaskbarVisualizer" Margin="0,1,0,0" />
         <controls:TaskbarWidgetControl x:Name="Widget" />

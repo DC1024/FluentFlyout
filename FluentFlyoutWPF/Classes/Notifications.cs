@@ -53,7 +53,7 @@ internal static class Notifications
 
     public static void OpenChangelogInBrowser()
     {
-        OpenUrlInBrowser(StartupRegistration.IsPackaged ? "https://fluentflyout.com/changelog/" : PortableRelease.ReleasesUrl);
+        OpenUrlInBrowser(StartupRegistration.IsPackaged ? "https://fluentflyout.com/changelog/" : PortableRelease.ChangelogUrl);
     }
 
     /// <summary>

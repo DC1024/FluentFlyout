@@ -9,6 +9,7 @@ namespace FluentFlyoutWPF.Classes.Services;
 public sealed record PortableRelease(string Tag, string Title, string Notes, DateTimeOffset Published)
 {
     private const string Repository = "https://github.com/DC1024/FluentFlyout";
+    public const string ChangelogUrl = Repository + "/blob/master/CHANGELOG.md";
     public const string ReleasesUrl = Repository + "/releases";
     public string Url => ReleasesUrl + "/tag/" + Uri.EscapeDataString(Tag);
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -41,6 +42,12 @@ public sealed record PortableRelease(string Tag, string Title, string Notes, Dat
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/DC1024/FluentFlyout/releases/latest");
         request.Headers.UserAgent.ParseAdd("FluentFlyoutLyrics/" + CurrentVersion.TrimStart('v'));
         using var response = await Client.SendAsync(request, cancellationToken);
+        return await ReadResponseAsync(response, cancellationToken);
+    }
+
+    internal static async Task<PortableRelease?> ReadResponseAsync(HttpResponseMessage response,
+        CancellationToken cancellationToken = default)
+    {
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));

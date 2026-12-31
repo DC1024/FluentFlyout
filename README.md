@@ -100,27 +100,28 @@ This fork passes a `--minimized` flag from the autostart entry, treats a second 
 
 ## Install 📥
 
-This fork does not ship a Microsoft Store build and has no signed MSIX. Three options:
+This fork provides portable test builds. Install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) before launching the app. See [CHANGELOG.md](CHANGELOG.md) for changes.
 
-### 1. Grab a portable build (recommended)
+### 1. Download from GitHub Actions
 
-Download [`FluentFlyoutLyrics-portable-win-x64.zip`](https://github.com/DC1024/FluentFlyout/releases/latest/download/FluentFlyoutLyrics-portable-win-x64.zip) from [the latest release](https://github.com/DC1024/FluentFlyout/releases), extract it and run `FluentFlyoutLyrics.exe`.
+1. Sign in to GitHub and open the [portable build workflow](https://github.com/DC1024/FluentFlyout/actions/workflows/build-portable.yml). Choose the most recent successful run on `master` and check that its commit includes the changes you need.
+2. Under **Artifacts** at the bottom of the run page, download `FluentFlyoutLyrics-portable-win-x64`.
+3. Extract the download. If it contains `FluentFlyoutLyrics-portable-win-x64.zip`, extract that file too. Keep the folder intact and run `FluentFlyoutLyrics.exe`.
 
-Requires the [.NET 10 desktop runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
-
-Want something newer than the last release? Every push to `master` builds the same zip — grab it from [the portable build workflow](https://github.com/DC1024/FluentFlyout/actions/workflows/build-portable.yml). Those artifacts need a GitHub login and expire after 30 days, which is why releases are the recommended path.
+Artifacts expire after 30 days. Automatic builds on `master` require a change to the lyrics core, the WPF app or the portable workflow. Maintainers can also start a build manually. If no suitable artifact is available or you need the latest commit, build from source.
 
 ### 2. Build it yourself
+
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, then run the following commands in PowerShell. The `GitHub Release` configuration builds the portable app locally.
 
 ```powershell
 git clone https://github.com/DC1024/FluentFlyout.git
 cd FluentFlyout
-dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x64 --self-contained false
+dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x64 --self-contained false -o ./portable
+.\portable\FluentFlyoutLyrics.exe
 ```
 
-Use the `GitHub Release` configuration — it defines `GITHUB_RELEASE`, which is what makes the licence manager skip the Store entitlement check. A plain `Release` build will look for an entitlement you don't have.
-
-### 3. Coming from upstream
+### Moving from upstream
 
 Settings stay in `%APPDATA%\FluentFlyout`. The app keeps the existing single-instance mutex and imports older lyric results automatically.
 
@@ -132,7 +133,7 @@ The executable name did change though, so hand over once:
 
 Don't run both at once: they share the mutex, so the second one simply exits.
 
-Upgrading **between releases of this fork** needs none of that. Settings, the lyric cache and the single-instance identity all live outside the install folder, so replacing the folder is the entire procedure.
+Upgrading **between builds of this fork** needs none of that. Settings, the lyric cache and the single-instance identity all live outside the install folder, so replacing the folder is the entire procedure.
 
 ## Settings
 

@@ -88,10 +88,7 @@ public static class ChangelogService
     {
         if (!FluentFlyoutWPF.Classes.Utils.StartupRegistration.IsPackaged)
         {
-            var release = await PortableRelease.LatestAsync(cancellationToken) ?? throw new InvalidDataException("No published release.");
-            var notes = WebUtility.HtmlEncode(release.Notes).ReplaceLineEndings("<br>");
-            var entry = new ChangelogRelease(release.Tag, release.Title, release.Published.ToString("yyyy-MM-dd"), notes, IsNewerThan(release.Tag, lastViewedVersion));
-            return new ChangelogFeed([entry], PortableRelease.ReleasesUrl);
+            return PortableFeed(await PortableRelease.LatestAsync(cancellationToken), lastViewedVersion);
         }
         using var response = await _client.GetAsync(ChangelogApiUrl, cancellationToken);
         response.EnsureSuccessStatusCode();
@@ -136,6 +133,16 @@ public static class ChangelogService
         }
 
         return new ChangelogFeed(releases, viewAllUrl);
+    }
+
+    internal static ChangelogFeed PortableFeed(PortableRelease? release, string lastViewedVersion)
+    {
+        if (release is null) return new ChangelogFeed([], PortableRelease.ChangelogUrl);
+
+        var notes = WebUtility.HtmlEncode(release.Notes).ReplaceLineEndings("<br>");
+        var entry = new ChangelogRelease(release.Tag, release.Title, release.Published.ToString("yyyy-MM-dd"),
+            notes, IsNewerThan(release.Tag, lastViewedVersion));
+        return new ChangelogFeed([entry], PortableRelease.ReleasesUrl);
     }
 
     private static bool IsNewerThan(string releaseVersion, string lastViewedVersion)

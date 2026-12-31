@@ -162,7 +162,7 @@
     <system:String x:Key="AcrylicBlurOpacityTitle">亚克力模糊效果的不透明度</system:String>
     <system:String x:Key="AcrylicBlurOpacityDescription">调整亚克力窗口的透视效果（值越高越不透明，默认：175）</system:String>
     <system:String x:Key="UpdateAvailable">更新可用</system:String>
-    <system:String x:Key="NoReleaseInfo">暂无可用发行信息，稍后可重新检查。</system:String>
+    <system:String x:Key="NoReleaseInfo">暂无已发布的版本。</system:String>
     <system:String x:Key="CheckUpdatesIdle">检查更新</system:String>
     <system:String x:Key="CheckUpdatesFailed">检查更新失败，点击重试。</system:String>
     <system:String x:Key="UpToDate">已是最新版本</system:String>
@@ -374,6 +374,7 @@
     <system:String x:Key="TaskbarWidgetShowMediaPlayerIconDescription">在专辑封面右下角显示对应媒体播放器的图标</system:String>
     <system:String x:Key="ChangelogWindowTitle">更新内容</system:String>
     <system:String x:Key="ChangelogAllUpdatesTitle">所有更新</system:String>
+    <system:String x:Key="ChangelogNoReleaseText">暂无版本发布说明。你可以在 GitHub 查看项目更新日志。</system:String>
     <system:String x:Key="ChangelogLoadFailedText">无法加载更新日志。请检查您的网络连接并重试。</system:String>
     <system:String x:Key="ChangelogOpenOnlineButton">在浏览器中打开更新日志</system:String>
     <system:String x:Key="ChangelogViewAllUpdatesButton">查看所有更新</system:String>
