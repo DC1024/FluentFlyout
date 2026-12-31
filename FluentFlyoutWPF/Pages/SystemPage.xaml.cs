@@ -59,18 +59,14 @@ public partial class SystemPage : Page
 
     private void ToggleSwitch_Click(object sender, RoutedEventArgs e)
     {
-        bool isChecked = (bool)NIconHideSwitch.IsChecked;
+        if (NIconHideSwitch.IsChecked is not bool hide ||
+            (Application.Current?.MainWindow as MainWindow)?.nIcon is not { } icon)
+            return;
 
-        MainWindow mainWindow = (MainWindow)Application.Current.MainWindow;
-
-        if (!isChecked)
-        {
-            mainWindow.nIcon.Register();
-        }
+        if (hide)
+            icon.Unregister();
         else
-        {
-            mainWindow.nIcon.Unregister();
-        }
+            icon.Register();
     }
 
     private void UpdateMonitorList()

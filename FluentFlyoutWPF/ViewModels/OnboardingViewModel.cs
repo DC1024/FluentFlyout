@@ -3,8 +3,8 @@
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using FluentFlyout.Classes;
 using FluentFlyout.Classes.Settings;
-using System.Windows;
 
 namespace FluentFlyoutWPF.ViewModels;
 
@@ -48,25 +48,25 @@ public class OnboardingViewModel : ObservableObject
     [
         new OnboardingStep
         {
-            Title = Application.Current.TryFindResource("MediaFlyoutTitle").ToString(),
-            Description = Application.Current.TryFindResource("MediaFlyoutDescription").ToString(),
+            Title = LocalizationManager.GetText("MediaFlyoutTitle", "Media Flyout"),
+            Description = LocalizationManager.GetText("MediaFlyoutDescription", "Use a media key to see and control playback."),
             ImageSource = "/Resources/Onboarding/MediaFlyout.png"
         },
         new OnboardingStep
         {
-            Title = Application.Current.TryFindResource("VolumeFlyoutTitle").ToString(),
-            Description = Application.Current.TryFindResource("VolumeFlyoutDescription").ToString(),
+            Title = LocalizationManager.GetText("VolumeFlyoutTitle", "Volume Flyout"),
+            Description = LocalizationManager.GetText("VolumeFlyoutDescription", "Adjust the volume or open the volume mixer."),
             ImageSource = "/Resources/FluentFlyoutVolumeDemo.png"
         },
         new OnboardingStep
         {
-            Title = Application.Current.TryFindResource("LockKeysCustomizationTitle").ToString(),
-            Description = Application.Current.TryFindResource("LockKeysDescription").ToString(),
+            Title = LocalizationManager.GetText("LockKeysCustomizationTitle", "Lock Keys Flyout"),
+            Description = LocalizationManager.GetText("LockKeysDescription", "See the status of Caps Lock, Num Lock and Scroll Lock."),
             ImageSource = "/Resources/Onboarding/LockKeysFlyout.png"
         },
         new OnboardingStep
         {
-            Title = Application.Current.TryFindResource("UnlockFullExperienceText").ToString(),
+            Title = LocalizationManager.GetText("UnlockFullExperienceText", "Unlock the full FluentFlyout Lyrics experience"),
             Description = "",
             ImageSource = "/Resources/Onboarding/Taskbar.png"
         }
@@ -95,9 +95,11 @@ public class OnboardingViewModel : ObservableObject
 
     public OnboardingStep CurrentStep => Steps[CurrentStepIndex];
 
-    public string StepProgressText => string.Format(Application.Current.TryFindResource("OnboardingStepsCounter").ToString(), CurrentStepIndex + 1, Steps.Count);
+    public string StepProgressText => LocalizationManager.FormatText("OnboardingStepsCounter", "Step {0} of {1}", CurrentStepIndex + 1, Steps.Count);
 
-    public string? NextButtonText => IsLastStep ? Application.Current.TryFindResource("Finish").ToString() : Application.Current.TryFindResource("Next").ToString();
+    public string NextButtonText => IsLastStep
+        ? LocalizationManager.GetText("Finish", "Finish")
+        : LocalizationManager.GetText("Next", "Next");
 
     public bool IsLastStep => CurrentStepIndex >= Steps.Count - 1;
 

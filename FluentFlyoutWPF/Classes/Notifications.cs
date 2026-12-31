@@ -72,16 +72,7 @@ internal static class Notifications
         {
             try
             {
-                // updated app version
-                new ToastContentBuilder()
-                    .AddText(Application.Current.FindResource("UpdateToastTitle").ToString())
-                    .AddText(string.Format(Application.Current.FindResource("UpdateToastMessage").ToString(), currentVersion))
-                    .AddArgument("action", "openSettings")
-                    .AddButton(new ToastButton()
-                        .SetContent(Application.Current.FindResource("UpdateToastButton").ToString())
-                        .AddArgument("action", "openSettings")
-                        .SetBackgroundActivation())
-                    .Show();
+                CreateUpdatedToast(currentVersion).Show();
 
                 Logger.Info($"Displayed update notification for {currentVersion}.");
 
@@ -113,22 +104,7 @@ internal static class Notifications
 
         try
         {
-            var builder = new ToastContentBuilder()
-                .AddText(Application.Current.FindResource("UpdateAvailableNotificationTitle").ToString())
-                .AddText(string.Format(Application.Current.FindResource("UpdateAvailableNotificationMessage").ToString(), newVersion))
-                .AddArgument("action", "downloadUpdate");
-
-            // only add download button if URL is available
-            if (!string.IsNullOrEmpty(updateUrl))
-            {
-                builder.AddButton(new ToastButton()
-                    .SetContent(Application.Current.FindResource("UpdateAvailableNotificationButton").ToString())
-                    .AddArgument("action", "downloadUpdate")
-                    .AddArgument("url", updateUrl)
-                    .SetBackgroundActivation());
-            }
-
-            builder.Show();
+            CreateUpdateAvailableToast(newVersion, updateUrl).Show();
 
             SettingsManager.Current.LastUpdateNotificationUnixSeconds = currentUnixSeconds;
 
@@ -138,6 +114,35 @@ internal static class Notifications
         {
             Logger.Error(ex, "Failed to show update available notification");
         }
+    }
+
+    internal static ToastContentBuilder CreateUpdatedToast(string currentVersion) =>
+        new ToastContentBuilder()
+            .AddText(LocalizationManager.GetText("UpdateToastTitle", "FluentFlyout Lyrics has been updated!"))
+            .AddText(LocalizationManager.FormatText("UpdateToastMessage", "You are now on {0}.", currentVersion))
+            .AddArgument("action", "openSettings")
+            .AddButton(new ToastButton()
+                .SetContent(LocalizationManager.GetText("UpdateToastButton", "View Updates"))
+                .AddArgument("action", "openSettings")
+                .SetBackgroundActivation());
+
+    internal static ToastContentBuilder CreateUpdateAvailableToast(string newVersion, string updateUrl)
+    {
+        var builder = new ToastContentBuilder()
+            .AddText(LocalizationManager.GetText("UpdateAvailableNotificationTitle", "Update Available!"))
+            .AddText(LocalizationManager.FormatText("UpdateAvailableNotificationMessage", "A new version ({0}) is available.", newVersion))
+            .AddArgument("action", "downloadUpdate");
+
+        if (!string.IsNullOrEmpty(updateUrl))
+        {
+            builder.AddButton(new ToastButton()
+                .SetContent(LocalizationManager.GetText("UpdateAvailableNotificationButton", "Download Update"))
+                .AddArgument("action", "downloadUpdate")
+                .AddArgument("url", updateUrl)
+                .SetBackgroundActivation());
+        }
+
+        return builder;
     }
 
     public static void OpenUrlInBrowser(string url)
