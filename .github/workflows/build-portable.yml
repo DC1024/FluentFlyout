@@ -90,7 +90,7 @@ jobs:
           $skip = $isArm -and (-not $wantArm)
           "skip=$($skip.ToString().ToLower())" >> $env:GITHUB_OUTPUT
 
-      # verify.yml 已用 -warnaserror 检查常规 Release 配置下的 WPF 主工程。
+      # 常规 Release 不编译 GITHUB_RELEASE 分支，便携版需单独拦截不可达代码。
       - name: 发布
         if: steps.skip.outputs.skip != 'true'
         run: >
@@ -98,6 +98,7 @@ jobs:
           -c "${{ env.CONFIGURATION }}"
           -r ${{ matrix.rid }}
           --self-contained false
+          -warnaserror:CS0162
           -p:Platform=${{ matrix.platform }}
           -o publish/${{ matrix.rid }}
 

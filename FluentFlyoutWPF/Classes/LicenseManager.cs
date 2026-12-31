@@ -85,11 +85,9 @@ public class LicenseManager
         {
             Logger.Info("LicenseManager: Initializing");
 #if GITHUB_RELEASE
+            // Portable builds use the same non-Store path without querying the Store.
             _isStoreVersion = false;
-            _isPremiumUnlocked = true;
-            _isInitialized = true;
-            return;
-#endif
+#else
             // Get Store context
             _storeContext = StoreContext.GetDefault();
 
@@ -101,6 +99,7 @@ public class LicenseManager
             _appLicense = await _storeContext.GetAppLicenseAsync();
 
             _isStoreVersion = !string.IsNullOrEmpty(_appLicense?.SkuStoreId);
+#endif
 
             if (!_isStoreVersion)
             {
