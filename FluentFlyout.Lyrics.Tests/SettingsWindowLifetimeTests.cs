@@ -10,6 +10,11 @@ using Xunit;
 
 namespace FluentFlyout.Lyrics.Tests;
 
+// The collection test forces process-wide GC. Keep it out of other tests' timed operations.
+[CollectionDefinition(nameof(SettingsWindowLifetimeTests), DisableParallelization = true)]
+public sealed class SettingsWindowCollection { }
+
+[Collection(nameof(SettingsWindowLifetimeTests))]
 public sealed class SettingsWindowLifetimeTests
 {
     [Fact]
