@@ -6,11 +6,13 @@ using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF.Classes.Services;
 using FluentFlyoutWPF.Classes.Utils;
 using FluentFlyoutWPF.Pages;
+using FluentFlyoutWPF.ViewModels;
 using FluentFlyoutWPF.Windows;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Wpf.Ui.Controls;
 
 namespace FluentFlyoutWPF;
@@ -20,6 +22,7 @@ public partial class SettingsWindow : FluentWindow
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
     private static SettingsWindow? instance;
+    private readonly SettingsWindowLifetime _lifetime;
     private Type? _currentPageType;
     private ScrollViewer? _contentScrollViewer;
     private List<SearchItem> _allSearchItems = [];
@@ -28,6 +31,9 @@ public partial class SettingsWindow : FluentWindow
 
     public SettingsWindow()
     {
+        var settings = SettingsManager.Current;
+        _lifetime = new SettingsWindowLifetime(this, settings, RefreshSettingsAsync);
+
         if (instance != null)
         {
             if (instance.WindowState == WindowState.Minimized)
@@ -43,8 +49,6 @@ public partial class SettingsWindow : FluentWindow
 
         InitializeComponent();
         instance = this;
-
-        var settings = SettingsManager.Current;
 
         Width = settings.SettingsWindowWidth >= MinWidth ? settings.SettingsWindowWidth : 900;
         Height = settings.SettingsWindowHeight >= MinHeight ? settings.SettingsWindowHeight : 700;
@@ -70,8 +74,8 @@ public partial class SettingsWindow : FluentWindow
             WindowState = WindowState.Maximized;
         }
 
-        Closed += (s, e) => instance = null;
-        DataContext = SettingsManager.Current;
+        Closed += SettingsWindow_Closed;
+        DataContext = settings;
 
         RootNavigation.SetCurrentValue(NavigationView.IsPaneOpenProperty, false);
     }
@@ -178,7 +182,7 @@ public partial class SettingsWindow : FluentWindow
 
     private void ScrollToAndHighlight(string elementId)
     {
-        Dispatcher.BeginInvoke(new Action(() =>
+        _ = Dispatcher.InvokeAsync(() =>
         {
             try
             {
@@ -203,68 +207,33 @@ public partial class SettingsWindow : FluentWindow
             {
                 Logger.Error(ex, "Error scrolling to and highlighting element");
             }
-        }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }, DispatcherPriority.Loaded, _lifetime.Token);
     }
 
     private async void SettingsWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        RootNavigation.IsPaneOpen = false;
+        Loaded -= SettingsWindow_Loaded;
+        var token = _lifetime.Token;
+        if (token.IsCancellationRequested)
+            return;
 
+        RootNavigation.IsPaneOpen = false;
         _currentPageType = typeof(HomePage);
         RootNavigation.Navigate(_currentPageType);
 
-        // wrkaround for WPF-UI NavigationView theme change bug:
-        // force pane initialization by toggling it once to prevent width corruption on theme changes
-        // not sure why this has to be done
-        await Task.Delay(100);
-        RootNavigation.IsPaneOpen = true;
-        await Task.Delay(10);
-        RootNavigation.IsPaneOpen = false;
+        try
+        {
+            await TogglePaneAsync(token);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
+        }
 
         LicenseManager.GetPremiumProductInfo();
-
-        RootNavigation.Navigated += (s, args) =>
-        {
-            _currentPageType = args.Page?.GetType();
-            ResetScrollPosition();
-            if (!string.IsNullOrEmpty(_pendingHighlightElementId))
-            {
-                var elementId = _pendingHighlightElementId;
-                _pendingHighlightElementId = null;
-                // Add a slight delay to ensure page is fully rendered before finding child and scrolling
-                Task.Delay(300).ContinueWith(_ => ScrollToAndHighlight(elementId));
-            }
-        };
-
-        SettingsManager.Current.PropertyChanged += async (s, args) =>
-        {
-            if (args.PropertyName == nameof(SettingsManager.Current.AppTheme))
-            {
-                var wasPaneOpen = RootNavigation.IsPaneOpen;
-
-                // force fix pane state after theme change
-                await Dispatcher.InvokeAsync(async () =>
-                {
-                    await Task.Delay(100);
-                    RootNavigation.IsPaneOpen = !wasPaneOpen;
-                    await Task.Delay(10);
-                    RootNavigation.IsPaneOpen = wasPaneOpen;
-
-                    await Task.Delay(300);
-                    RootNavigation.Navigate(typeof(HomePage));
-
-                    BuildSearchItems();
-                }, System.Windows.Threading.DispatcherPriority.Loaded);
-            }
-            else if (args.PropertyName == nameof(SettingsManager.Current.AppLanguage))
-            {
-                await Dispatcher.InvokeAsync(() =>
-                {
-                    BuildSearchItems();
-                }, System.Windows.Threading.DispatcherPriority.Loaded);
-            }
-        };
-
+        RootNavigation.Navigated += RootNavigation_Navigated;
+        _lifetime.Subscribe();
         BuildSearchItems();
 
         var settings = SettingsManager.Current;
@@ -289,6 +258,58 @@ public partial class SettingsWindow : FluentWindow
         }
     }
 
+    private void SettingsWindow_Closed(object? sender, EventArgs e)
+    {
+        RootNavigation.Navigated -= RootNavigation_Navigated;
+        instance = null;
+    }
+
+    private async void RootNavigation_Navigated(object? sender, NavigatedEventArgs args)
+    {
+        _currentPageType = args.Page?.GetType();
+        ResetScrollPosition();
+        if (string.IsNullOrEmpty(_pendingHighlightElementId))
+            return;
+
+        var elementId = _pendingHighlightElementId;
+        _pendingHighlightElementId = null;
+        var token = _lifetime.Token;
+        try
+        {
+            // Wait for the new page to render before finding the target.
+            await Task.Delay(300, token);
+            if (!token.IsCancellationRequested)
+                ScrollToAndHighlight(elementId);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    // WPF-UI needs a pane toggle at startup and after theme changes to restore its width.
+    private async Task TogglePaneAsync(CancellationToken token)
+    {
+        var wasPaneOpen = RootNavigation.IsPaneOpen;
+        await Task.Delay(100, token);
+        token.ThrowIfCancellationRequested();
+        RootNavigation.IsPaneOpen = !wasPaneOpen;
+        await Task.Delay(10, token);
+        token.ThrowIfCancellationRequested();
+        RootNavigation.IsPaneOpen = wasPaneOpen;
+    }
+
+    private async Task RefreshSettingsAsync(string property, CancellationToken token)
+    {
+        if (property == nameof(UserSettings.AppTheme))
+        {
+            await TogglePaneAsync(token);
+            await Task.Delay(300, token);
+            token.ThrowIfCancellationRequested();
+            RootNavigation.Navigate(typeof(HomePage));
+        }
+
+        BuildSearchItems();
+    }
 
     private void SettingsWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
@@ -309,7 +330,7 @@ public partial class SettingsWindow : FluentWindow
 
     private void ResetScrollPosition()
     {
-        Dispatcher.BeginInvoke(new Action(() =>
+        _ = Dispatcher.InvokeAsync(() =>
         {
             try
             {
@@ -324,7 +345,7 @@ public partial class SettingsWindow : FluentWindow
             {
                 Logger.Error(ex, "Error resetting scroll position in SettingsWindow");
             }
-        }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }, DispatcherPriority.Loaded, _lifetime.Token);
     }
 
 
