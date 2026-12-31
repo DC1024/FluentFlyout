@@ -64,12 +64,14 @@ public sealed class VisualizerLifecycleTests
         });
     }
 
-    [Fact]
-    public void MissingDeviceAndFailedStartAllowRetryButDisposalIsFinal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingDeviceAndFailedStartAllowRetryButDisposalIsFinal(bool failOnStop)
     {
         OnDispatcher(() =>
         {
-            var failed = new TestInput { FailOnStart = true };
+            var failed = new TestInput { FailOnStart = true, FailOnStop = failOnStop };
             var ready = new TestInput();
             int opens = 0;
             using var visualizer = new Visualizer(() => ++opens switch
@@ -148,6 +150,7 @@ public sealed class VisualizerLifecycleTests
         public int Starts { get; private set; }
         public int Disposals { get; private set; }
         public bool FailOnStart { get; init; }
+        public bool FailOnStop { get; init; }
         public bool SendOnStart { get; init; } = true;
         public WaveFormat WaveFormat { get; set; } = new(48000, bits, 1);
         public event EventHandler<WaveInEventArgs>? DataAvailable;
@@ -174,7 +177,12 @@ public sealed class VisualizerLifecycleTests
             _queued?.Invoke(this, new WaveInEventArgs(bytes, bytes.Length));
         }
 
-        public void StopRecording() => RecordingStopped?.Invoke(this, new StoppedEventArgs());
+        public void StopRecording()
+        {
+            if (FailOnStop) throw new InvalidOperationException("Device already disconnected");
+            RecordingStopped?.Invoke(this, new StoppedEventArgs());
+        }
+
         public void Dispose() => Disposals++;
     }
 }

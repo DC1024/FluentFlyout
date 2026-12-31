@@ -17,14 +17,8 @@ namespace FluentFlyoutWPF.Classes
     {
         private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
-        // Publish the count and its storage together. The settings slider can
-        // replace this buffer while audio processing or drawing is in progress.
-        private static volatile float[] _barValues = new float[10];
-        public static int BarCount
-        {
-            get => _barValues.Length;
-            set => ResizeBarList(value);
-        }
+        public static int BarCount = 10;
+        private float[] _barValues = [];
 
         // Keep at 2: only an exact 2:1 minification turns WPF's default Linear
         // filter into a true box average. Other factors discard the supersampling.
@@ -37,7 +31,6 @@ namespace FluentFlyoutWPF.Classes
         private readonly AudioDeviceMonitor? _monitor;
         private IWaveIn? _capture;
         private MMDevice? _renderDevice;
-        private WriteableBitmap? _bitmap;
         private bool _disposed;
         // NAudio can wait for its recording thread during disposal. Callbacks
         // only take the frame lock, which is released before stopping NAudio.
@@ -75,16 +68,7 @@ namespace FluentFlyoutWPF.Classes
             }
         }
 
-        public WriteableBitmap? Bitmap
-        {
-            get
-            {
-                lock (_frameLock)
-                {
-                    return _bitmap;
-                }
-            }
-        }
+        public WriteableBitmap Bitmap { get; }
 
         public Visualizer() : this(null)
         {
@@ -96,7 +80,8 @@ namespace FluentFlyoutWPF.Classes
         internal Visualizer(Func<IWaveIn?>? openCapture)
         {
             _openCapture = openCapture ?? OpenLoopbackCapture;
-            InitializeBitmap();
+            Bitmap = Application.Current.Dispatcher.Invoke(() =>
+                new WriteableBitmap(ImageWidth, ImageHeight, 96, 96, PixelFormats.Bgra32, null));
             _fftBuffer = new Complex[_fftLength];
             ResizeBarList(SettingsManager.Current.TaskbarVisualizerBarCount);
         }
@@ -152,17 +137,6 @@ namespace FluentFlyoutWPF.Classes
             }
         }
 
-        private void InitializeBitmap()
-        {
-            Application.Current.Dispatcher.Invoke(() =>
-            {
-                lock (_frameLock)
-                {
-                    _bitmap = new WriteableBitmap(ImageWidth, ImageHeight, 96, 96, PixelFormats.Bgra32, null);
-                }
-            });
-        }
-
         private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e)
         {
             _deviceId = e.DeviceId;
@@ -174,10 +148,11 @@ namespace FluentFlyoutWPF.Classes
             RequestRestart("default audio output device changed");
         }
 
-        private void RequestRestart(string reason)
+        private void RequestRestart(string reason, object? watchdog = null)
         {
             lock (_lifecycle)
             {
+                if (watchdog is not null && watchdog != _captureWatchdog) return;
                 if (_disposed || _restart is not null || !SettingsManager.Current.TaskbarVisualizerEnabled)
                     return;
 
@@ -225,10 +200,17 @@ namespace FluentFlyoutWPF.Classes
             }
         }
 
-        public static void ResizeBarList(int newBarCount)
+        // Imported settings can bypass the slider's 1–20 range.
+        public static void ResizeBarList(int newBarCount) =>
+            Volatile.Write(ref BarCount, Math.Clamp(newBarCount, 1, 20));
+
+        // The settings thread only publishes a count. Each instance resizes
+        // under the frame lock, then uses that same array for the whole pass.
+        private float[] GetBars()
         {
-            // Imported settings can bypass the slider's 1–20 range.
-            _barValues = new float[Math.Clamp(newBarCount, 1, 20)];
+            int count = Math.Clamp(Volatile.Read(ref BarCount), 1, 20);
+            if (_barValues.Length != count) _barValues = new float[count];
+            return _barValues;
         }
 
         private IWaveIn? OpenLoopbackCapture()
@@ -295,7 +277,7 @@ namespace FluentFlyoutWPF.Classes
             }
 
             if (silenceFor > TimeSpan.FromSeconds(2))
-                RequestRestart($"no audio callbacks for {silenceFor.TotalSeconds:0.0}s");
+                RequestRestart($"no audio callbacks for {silenceFor.TotalSeconds:0.0}s", sender);
         }
 
         public void Stop()
@@ -332,11 +314,26 @@ namespace FluentFlyoutWPF.Classes
                     capture.StopRecording();
                 }
             }
-            finally
+            catch (Exception ex)
             {
-                capture?.Dispose();
-                _renderDevice?.Dispose();
-                _renderDevice = null;
+                // A disconnected device can fail both startup and shutdown.
+                Logger.Warn(ex, "Failed to stop visualizer capture");
+            }
+
+            DisposeAudioResource(capture);
+            DisposeAudioResource(_renderDevice);
+            _renderDevice = null;
+        }
+
+        private static void DisposeAudioResource(IDisposable? resource)
+        {
+            try
+            {
+                resource?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(ex, "Failed to release visualizer audio resource");
             }
         }
 
@@ -351,7 +348,7 @@ namespace FluentFlyoutWPF.Classes
                 _lastDataAvailableUtc = DateTime.UtcNow;
                 watchdog.Stop();
                 watchdog.Start();
-                ProcessSamples(e, capture.WaveFormat, _barValues);
+                ProcessSamples(e, capture.WaveFormat, GetBars());
             }
         }
 
@@ -486,37 +483,37 @@ namespace FluentFlyoutWPF.Classes
 
         private void UpdateBitmap()
         {
-            if (_bitmap is not { } bitmap || _capture is not { } capture || bitmap.Dispatcher.HasShutdownStarted)
+            if (_capture is not { } capture || Bitmap.Dispatcher.HasShutdownStarted)
                 return;
 
-            bitmap.Dispatcher.InvokeAsync(() =>
+            Bitmap.Dispatcher.InvokeAsync(() =>
             {
                 lock (_frameLock)
                 {
                     if (_capture != capture) return;
 
-                    bitmap.Lock();
+                    Bitmap.Lock();
 
                     try
                     {
                         unsafe
                         {
-                            IntPtr pBackBuffer = bitmap.BackBuffer;
-                            int stride = bitmap.BackBufferStride;
+                            IntPtr pBackBuffer = Bitmap.BackBuffer;
+                            int stride = Bitmap.BackBufferStride;
                             int bufferSize = stride * ImageHeight;
 
                             Span<byte> buffer = new Span<byte>(pBackBuffer.ToPointer(), bufferSize);
 
                             buffer.Clear();
 
-                            DrawBars(stride, buffer, _barValues);
+                            DrawBars(stride, buffer, GetBars());
                         }
 
-                        bitmap.AddDirtyRect(new Int32Rect(0, 0, ImageWidth, ImageHeight));
+                        Bitmap.AddDirtyRect(new Int32Rect(0, 0, ImageWidth, ImageHeight));
                     }
                     finally
                     {
-                        bitmap.Unlock();
+                        Bitmap.Unlock();
                     }
                 }
             }, System.Windows.Threading.DispatcherPriority.Render);
