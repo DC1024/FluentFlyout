@@ -19,6 +19,9 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Stop closed settings windows from responding to theme and language changes or finishing delayed navigation
+- Fail the offline lyrics probe when a required adapter or dependency is missing, and honor the ARM64
+  option when running verification manually
 - Refresh the tray bounds when Explorer replaces the notification area. Keep the widget and
   spectrum within a free span that avoids Start, search, app buttons and the tray
 - Point portable users to Actions builds and this changelog. Show a separate message when no

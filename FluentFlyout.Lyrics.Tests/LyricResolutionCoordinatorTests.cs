@@ -205,24 +205,21 @@ public sealed class LyricResolutionCoordinatorTests
     public async Task OnlineSelectionPicksHighestTrustSourceWhenPrimaryIsRejected()
     {
         var track = CreateTrack("Trust Song");
+        var releasePrimary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var qq = CreateValidSource(
             KnownLyricProviders.QQMusic,
-            searchDelay: TimeSpan.FromMilliseconds(120),
+            searchGate: releasePrimary.Task,
             candidateTitle: "Trust Songs",
             candidateDuration: track.Duration - TimeSpan.FromSeconds(12));
-        var kugou = CreateValidSource(
-            KnownLyricProviders.Kugou,
-            searchDelay: TimeSpan.FromMilliseconds(5));
-        var netease = CreateValidSource(
-            KnownLyricProviders.Netease,
-            searchDelay: TimeSpan.FromMilliseconds(10));
-        var lrclib = CreateValidSource(
-            KnownLyricProviders.LrcLib,
-            searchDelay: TimeSpan.FromMilliseconds(15));
+        var kugou = CreateValidSource(KnownLyricProviders.Kugou);
+        var netease = CreateValidSource(KnownLyricProviders.Netease);
+        var lrclib = CreateValidSource(KnownLyricProviders.LrcLib);
 
-        using var coordinator = CreateCoordinator([qq, kugou, netease, lrclib]);
-
-        var resolved = await coordinator.ResolveAsync(track);
+        using var coordinator = CreateCoordinator([qq, kugou, netease, lrclib], sourceTimeout: TimeSpan.FromSeconds(10));
+        var pending = coordinator.ResolveAsync(track);
+        await lrclib.SearchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        releasePrimary.SetResult();
+        var resolved = await pending;
 
         Assert.NotNull(resolved);
         Assert.Equal(KnownLyricProviders.Kugou, resolved!.ProviderId);
@@ -237,16 +234,16 @@ public sealed class LyricResolutionCoordinatorTests
         var qq = CreateValidSource(
             KnownLyricProviders.QQMusic,
             candidateDuration: track.Duration);
-        var kugou = CreateValidSource(
-            KnownLyricProviders.Kugou,
-            searchDelay: TimeSpan.FromMilliseconds(200));
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var kugou = CreateValidSource(KnownLyricProviders.Kugou, searchGate: blocked.Task);
         var netease = CreateNoLyricsSource(KnownLyricProviders.Netease);
         var lrclib = CreateNoLyricsSource(KnownLyricProviders.LrcLib);
 
-        using var coordinator = CreateCoordinator([qq, kugou, netease, lrclib]);
+        using var coordinator = CreateCoordinator([qq, kugou, netease, lrclib], sourceTimeout: TimeSpan.FromSeconds(10));
 
-        var resolved = await coordinator.ResolveAsync(track);
-
+        // A high-confidence primary result must not wait for the blocked provider to time out.
+        var resolved = await coordinator.ResolveAsync(track).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, kugou.FetchCalls);
         Assert.NotNull(resolved);
         Assert.Equal(KnownLyricProviders.QQMusic, resolved!.ProviderId);
         var score = int.Parse(
@@ -283,18 +280,25 @@ public sealed class LyricResolutionCoordinatorTests
     public async Task PrimarySourceWithScore94DoesNotShortCircuitPreferredSelection()
     {
         var track = CreateTrack("Near Perfect Song");
-        var qq = CreateValidSource(
-            KnownLyricProviders.QQMusic,
-            candidateDuration: track.Duration - TimeSpan.FromSeconds(5));
-        var kugou = CreateValidSource(
-            KnownLyricProviders.Kugou,
-            searchDelay: TimeSpan.FromMilliseconds(200));
+        var plan = LyricSearchPlanner.CreatePlan(TrackIdentity.FromTrackInfo(track));
+        var primary = CreateCandidate(KnownLyricProviders.QQMusic, plan, duration: track.Duration - TimeSpan.FromSeconds(4));
+        Assert.Equal(94, LyricIdentityEvaluator.Evaluate(plan.OriginalTrack, primary).Score);
+        var qq = CreateValidSource(KnownLyricProviders.QQMusic);
+        qq.SearchHandler = (_, _) => Task.FromResult<IReadOnlyList<SourceTrackCandidate>>([primary]);
+        var releasePreferred = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var kugou = CreateValidSource(KnownLyricProviders.Kugou, searchGate: releasePreferred.Task);
         var netease = CreateNoLyricsSource(KnownLyricProviders.Netease);
         var lrclib = CreateNoLyricsSource(KnownLyricProviders.LrcLib);
 
-        using var coordinator = CreateCoordinator([qq, kugou, netease, lrclib]);
+        using var coordinator = CreateCoordinator([qq, kugou, netease, lrclib], sourceTimeout: TimeSpan.FromSeconds(10));
 
-        var resolved = await coordinator.ResolveAsync(track);
+        // Control result order explicitly so runner load cannot turn this into a source timeout test.
+        var pending = coordinator.ResolveAsync(track);
+        await kugou.SearchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, qq.FetchCalls);
+        Assert.False(pending.IsCompleted);
+        releasePreferred.SetResult();
+        var resolved = await pending;
 
         Assert.NotNull(resolved);
         Assert.Equal(KnownLyricProviders.Kugou, resolved!.ProviderId);
@@ -706,16 +710,16 @@ public sealed class LyricResolutionCoordinatorTests
 
     private static TestSource CreateValidSource(
         LyricProviderId providerId,
-        TimeSpan? searchDelay = null,
+        Task? searchGate = null,
         string? candidateTitle = null,
         TimeSpan? candidateDuration = null)
     {
         var source = new TestSource(providerId);
         source.SearchHandler = async (plan, cancellationToken) =>
         {
-            if (searchDelay is { } delay && delay > TimeSpan.Zero)
+            if (searchGate is not null)
             {
-                await Task.Delay(delay, cancellationToken);
+                await searchGate.WaitAsync(cancellationToken);
             }
 
             return [CreateCandidate(source.ProviderId, plan, candidateTitle, candidateDuration)];
