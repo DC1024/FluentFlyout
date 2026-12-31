@@ -17,7 +17,14 @@ namespace FluentFlyoutWPF.Classes
     {
         private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
-        public static int BarCount = 10;
+        // Publish the count and its storage together. The settings slider can
+        // replace this buffer while audio processing or drawing is in progress.
+        private static volatile float[] _barValues = new float[10];
+        public static int BarCount
+        {
+            get => _barValues.Length;
+            set => ResizeBarList(value);
+        }
 
         // Keep at 2: only an exact 2:1 minification turns WPF's default Linear
         // filter into a true box average. Other factors discard the supersampling.
@@ -26,12 +33,16 @@ namespace FluentFlyoutWPF.Classes
         private readonly int ImageHeight = 32 * Supersample;
         private readonly int BarSpacing = 2 * Supersample;
 
-        private WasapiLoopbackCapture? _capture;
+        private readonly Func<IWaveIn?> _openCapture;
+        private readonly AudioDeviceMonitor? _monitor;
+        private IWaveIn? _capture;
         private MMDevice? _renderDevice;
-        private static float[]? _barValues;
         private WriteableBitmap? _bitmap;
-        private bool _isRunning;
-        private readonly object _lock = new();
+        private bool _disposed;
+        // NAudio can wait for its recording thread during disposal. Callbacks
+        // only take the frame lock, which is released before stopping NAudio.
+        private readonly object _lifecycle = new();
+        private readonly object _frameLock = new();
 
         private readonly int _fftLength = 4096;
         private int _fftPos = 0;
@@ -42,7 +53,7 @@ namespace FluentFlyoutWPF.Classes
 
         private System.Timers.Timer? _captureWatchdog;
         private DateTime _lastDataAvailableUtc = DateTime.MinValue;
-        private int _restartInProgress; // 0=false, 1=true (Interlocked)
+        private CancellationTokenSource? _restart;
         private string? _deviceId; // track current device ID for restart logic
 
         private readonly struct BarGeometry
@@ -68,22 +79,26 @@ namespace FluentFlyoutWPF.Classes
         {
             get
             {
-                lock (_lock)
+                lock (_frameLock)
                 {
                     return _bitmap;
                 }
             }
         }
 
-        public Visualizer()
+        public Visualizer() : this(null)
         {
-            InitializeBitmap();
-
-            _fftBuffer = new Complex[_fftLength];
-
-            ResizeBarList(SettingsManager.Current.TaskbarVisualizerBarCount);
-            AudioDeviceMonitor.Instance.DefaultDeviceChanged += OnDefaultDeviceChanged;
+            _monitor = AudioDeviceMonitor.Instance;
+            _monitor.DefaultDeviceChanged += OnDefaultDeviceChanged;
             TryRegisterSystemEvents();
+        }
+
+        internal Visualizer(Func<IWaveIn?>? openCapture)
+        {
+            _openCapture = openCapture ?? OpenLoopbackCapture;
+            InitializeBitmap();
+            _fftBuffer = new Complex[_fftLength];
+            ResizeBarList(SettingsManager.Current.TaskbarVisualizerBarCount);
         }
 
         private void TryRegisterSystemEvents()
@@ -141,7 +156,7 @@ namespace FluentFlyoutWPF.Classes
         {
             Application.Current.Dispatcher.Invoke(() =>
             {
-                lock (_lock)
+                lock (_frameLock)
                 {
                     _bitmap = new WriteableBitmap(ImageWidth, ImageHeight, 96, 96, PixelFormats.Bgra32, null);
                 }
@@ -161,155 +176,196 @@ namespace FluentFlyoutWPF.Classes
 
         private void RequestRestart(string reason)
         {
-            if (!SettingsManager.Current.TaskbarVisualizerEnabled)
-                return;
-
-            if (Interlocked.Exchange(ref _restartInProgress, 1) == 1)
-                return;
-
-            Logger.Info($"Restarting visualizer ({reason})");
-
-            Task.Run(async () =>
+            lock (_lifecycle)
             {
-                try
-                {
-                    Stop();
+                if (_disposed || _restart is not null || !SettingsManager.Current.TaskbarVisualizerEnabled)
+                    return;
 
-                    for (int attempt = 0; attempt < 5; attempt++)
+                Logger.Info($"Restarting visualizer ({reason})");
+                var request = new CancellationTokenSource();
+                _restart = request;
+                _ = Task.Run(() => RestartAsync(request));
+            }
+        }
+
+        private async Task RestartAsync(CancellationTokenSource request)
+        {
+            try
+            {
+                lock (_lifecycle)
+                {
+                    if (request.IsCancellationRequested) return;
+                    StopCapture();
+                }
+
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    await Task.Delay(500, request.Token);
+                    lock (_lifecycle)
                     {
-                        await Task.Delay(500);
-                        Start();
-                        if (_isRunning)
+                        if (request.IsCancellationRequested || !SettingsManager.Current.TaskbarVisualizerEnabled)
                             return;
-                        Logger.Warn($"Visualizer restart attempt {attempt + 1} failed, retrying...");
+                        StartCapture();
+                        if (_capture is not null) return;
                     }
                 }
-                catch (Exception ex)
+            }
+            catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Visualizer restart failed");
+            }
+            finally
+            {
+                lock (_lifecycle)
                 {
-                    Logger.Error(ex, "Visualizer restart failed");
+                    if (_restart == request) _restart = null;
+                    request.Dispose();
                 }
-                finally
-                {
-                    Interlocked.Exchange(ref _restartInProgress, 0);
-                }
-            });
+            }
         }
 
         public static void ResizeBarList(int newBarCount)
         {
-            BarCount = newBarCount;
-            _barValues = new float[BarCount];
+            // Imported settings can bypass the slider's 1–20 range.
+            _barValues = new float[Math.Clamp(newBarCount, 1, 20)];
+        }
+
+        private IWaveIn? OpenLoopbackCapture()
+        {
+            var devices = AudioDeviceMonitor.Instance;
+            var deviceId = _deviceId;
+            _renderDevice = string.IsNullOrWhiteSpace(deviceId)
+                ? devices.GetDefaultRenderDevice()
+                : devices.GetDeviceById(deviceId) ?? devices.GetDefaultRenderDevice();
+            return _renderDevice is null ? null : new WasapiLoopbackCapture(_renderDevice);
         }
 
         public void Start()
         {
-            if (_isRunning)
-                return;
+            lock (_lifecycle)
+            {
+                StartCapture();
+            }
+        }
 
-            float barCount = BarCount >= 0 ? BarCount : 8;
-            _barValues = new float[(int)barCount];
+        private void StartCapture()
+        {
+            if (_disposed || _capture is not null) return;
 
             try
             {
-                // Explicitly bind to the current default render endpoint.
-                // Using the parameterless capture can throw transient COM errors when the default endpoint is
-                // reconfiguring (e.g. Bluetooth earbuds disconnect/reconnect around lock/unlock).
-                _renderDevice?.Dispose();
-                _renderDevice = string.IsNullOrWhiteSpace(_deviceId)
-                     ? AudioDeviceMonitor.Instance.GetDefaultRenderDevice()
-                     : AudioDeviceMonitor.Instance.GetDeviceById(_deviceId) ?? AudioDeviceMonitor.Instance.GetDefaultRenderDevice();
+                var capture = _openCapture();
+                if (capture is null) return;
 
-                if (_renderDevice == null)
+                // A capture can deliver its first buffer before StartRecording returns.
+                lock (_frameLock)
                 {
-                    return;
+                    _capture = capture;
+                    _fftPos = 0;
+                    _lastUpdateTime = DateTime.MinValue;
+                    _lastDataAvailableUtc = DateTime.UtcNow;
+                    Array.Clear(_barValues);
+                    _captureWatchdog = new System.Timers.Timer(500) { AutoReset = false };
+                    _captureWatchdog.Elapsed += OnCaptureTimeout;
+                    capture.DataAvailable += OnDataAvailable;
+                    capture.RecordingStopped += OnRecordingStopped;
                 }
-
-                _capture = new WasapiLoopbackCapture(_renderDevice);
-                _capture.DataAvailable += OnDataAvailable;
-                _capture.RecordingStopped += OnRecordingStopped;
-                _capture.StartRecording();
-                _isRunning = true;
-                _lastDataAvailableUtc = DateTime.UtcNow;
-
-                // automatic update timer in case audio data is not updated
-                _captureWatchdog = new(500)
-                {
-                    AutoReset = false
-                };
-                _captureWatchdog.Elapsed += (_, _) =>
-                {
-                    if (_isRunning)
-                    {
-                        for (int i = 0; i < _barValues.Length; i++)
-                        {
-                            _barValues[i] = 0;
-                        }
-                        UpdateBitmap();
-
-                        if (!SettingsManager.Current.TaskbarVisualizerBaseline || SettingsManager.Current.TaskbarVisualizerBaselineAutoHide) // if baseline is enabled and autohide is off, condition is false
-                            SettingsManager.Current.TaskbarVisualizerHasContent = false;
-
-                        // If we stop receiving loopback callbacks entirely (common after lock/unlock + device changes),
-                        // the timer fires once and then never again. Use it as a recovery trigger.
-                        var silenceFor = DateTime.UtcNow - _lastDataAvailableUtc;
-                        if (silenceFor > TimeSpan.FromSeconds(2))
-                        {
-                            RequestRestart($"no audio callbacks for {silenceFor.TotalSeconds:0.0}s");
-                        }
-                    }
-                };
+                capture.StartRecording();
             }
             catch (Exception ex)
             {
                 Logger.Error(ex, "Failed to start visualizer");
+                StopCapture();
             }
+        }
+
+        private void OnCaptureTimeout(object? sender, System.Timers.ElapsedEventArgs e)
+        {
+            TimeSpan silenceFor;
+            lock (_frameLock)
+            {
+                if (_capture is null || sender != _captureWatchdog) return;
+                Array.Clear(_barValues);
+                UpdateBitmap();
+
+                if (!SettingsManager.Current.TaskbarVisualizerBaseline || SettingsManager.Current.TaskbarVisualizerBaselineAutoHide)
+                    SettingsManager.Current.TaskbarVisualizerHasContent = false;
+                silenceFor = DateTime.UtcNow - _lastDataAvailableUtc;
+            }
+
+            if (silenceFor > TimeSpan.FromSeconds(2))
+                RequestRestart($"no audio callbacks for {silenceFor.TotalSeconds:0.0}s");
         }
 
         public void Stop()
         {
-            if (!_isRunning)
-                return;
+            lock (_lifecycle)
+            {
+                _restart?.Cancel();
+                _restart = null;
+                StopCapture();
+            }
+        }
 
-            _isRunning = false;
+        private void StopCapture()
+        {
+            IWaveIn? capture;
+            lock (_frameLock)
+            {
+                capture = _capture;
+                _capture = null;
+                if (_captureWatchdog is { } watchdog)
+                {
+                    _captureWatchdog = null;
+                    watchdog.Elapsed -= OnCaptureTimeout;
+                    watchdog.Dispose();
+                }
+            }
 
-            _capture?.DataAvailable -= OnDataAvailable;
-            _capture?.RecordingStopped -= OnRecordingStopped;
-            _capture?.StopRecording();
-            _capture?.Dispose();
-            _capture = null;
-
-            _renderDevice?.Dispose();
-            _renderDevice = null;
-
-            _captureWatchdog?.Stop();
-            _captureWatchdog?.Dispose();
-            _captureWatchdog = null;
+            try
+            {
+                if (capture is not null)
+                {
+                    capture.DataAvailable -= OnDataAvailable;
+                    capture.RecordingStopped -= OnRecordingStopped;
+                    capture.StopRecording();
+                }
+            }
+            finally
+            {
+                capture?.Dispose();
+                _renderDevice?.Dispose();
+                _renderDevice = null;
+            }
         }
 
         private void OnDataAvailable(object? sender, WaveInEventArgs e)
         {
-            if (!_isRunning || e.BytesRecorded == 0)
-                return;
+            lock (_frameLock)
+            {
+                if (e.BytesRecorded == 0 || _capture is not { } capture || sender != capture ||
+                    _captureWatchdog is not { } watchdog)
+                    return;
 
-            _lastDataAvailableUtc = DateTime.UtcNow;
+                _lastDataAvailableUtc = DateTime.UtcNow;
+                watchdog.Stop();
+                watchdog.Start();
+                ProcessSamples(e, capture.WaveFormat, _barValues);
+            }
+        }
 
-            _captureWatchdog.Stop();
-            _captureWatchdog.Start();
-
-            int bytesPerSample = _capture!.WaveFormat.BitsPerSample / 8;
+        private void ProcessSamples(WaveInEventArgs e, WaveFormat format, float[] bars)
+        {
+            int bytesPerSample = format.BitsPerSample / 8;
+            if (bytesPerSample is not (2 or 4) || format.SampleRate <= 0) return;
             int samplesRecorded = e.BytesRecorded / bytesPerSample;
 
             for (int i = 0; i < samplesRecorded; i++)
             {
-                float sampleValue = 0;
-                if (bytesPerSample == 4)
-                {
-                    sampleValue = BitConverter.ToSingle(e.Buffer, i * 4);
-                }
-                else if (bytesPerSample == 2)
-                {
-                    sampleValue = BitConverter.ToInt16(e.Buffer, i * 2) / 32768f;
-                }
+                float sampleValue = bytesPerSample == 4
+                    ? BitConverter.ToSingle(e.Buffer, i * 4)
+                    : BitConverter.ToInt16(e.Buffer, i * 2) / 32768f;
 
                 _fftBuffer[_fftPos].X = (float)(sampleValue * FastFourierTransform.HammingWindow(_fftPos, _fftLength));
                 _fftBuffer[_fftPos].Y = 0;
@@ -321,7 +377,7 @@ namespace FluentFlyoutWPF.Classes
 
                 // perform FFT
                 _fftPos = 0;
-                ProcessFftData();
+                ProcessFftData(format.SampleRate, bars);
 
                 // Update UI with frame rate limiting
                 DateTime now = DateTime.UtcNow;
@@ -343,9 +399,9 @@ namespace FluentFlyoutWPF.Classes
 
                 // check if bars are all zero, if so set has content to false to disable hover effect
                 bool allZero = true;
-                for (int j = 0; j < BarCount; j++)
+                for (int j = 0; j < bars.Length; j++)
                 {
-                    if (_barValues[j] > 0.01f)
+                    if (bars[j] > 0.01f)
                     {
                         allZero = false;
                         break;
@@ -360,11 +416,10 @@ namespace FluentFlyoutWPF.Classes
             }
         }
 
-        private void ProcessFftData()
+        private void ProcessFftData(int sampleRate, float[] bars)
         {
             FastFourierTransform.FFT(true, (int)Math.Log(_fftLength, 2.0), _fftBuffer);
 
-            int sampleRate = _capture.WaveFormat.SampleRate;
             double frequencyPerBin = (double)sampleRate / _fftLength;
 
             double minFreq = 40;   // Hz
@@ -374,12 +429,12 @@ namespace FluentFlyoutWPF.Classes
             float minDb = (SettingsManager.Current.TaskbarVisualizerAudioSensitivity * -10f) - 30f;
             float maxDb = (SettingsManager.Current.TaskbarVisualizerAudioPeakLevel * 10f) - 30f;
 
-            float[] currentBars = new float[BarCount];
+            float[] currentBars = new float[bars.Length];
 
-            for (int i = 0; i < BarCount; i++)
+            for (int i = 0; i < bars.Length; i++)
             {
-                double startFreq = minFreq * Math.Pow(maxFreq / minFreq, (double)i / BarCount);
-                double endFreq = minFreq * Math.Pow(maxFreq / minFreq, (double)(i + 1) / BarCount);
+                double startFreq = minFreq * Math.Pow(maxFreq / minFreq, (double)i / bars.Length);
+                double endFreq = minFreq * Math.Pow(maxFreq / minFreq, (double)(i + 1) / bars.Length);
 
                 int startBin = (int)(startFreq / frequencyPerBin);
                 int endBin = (int)(endFreq / frequencyPerBin);
@@ -397,7 +452,7 @@ namespace FluentFlyoutWPF.Classes
                         maxAmplitude = amplitude;
                 }
 
-                float progress = (float)i / BarCount;
+                float progress = (float)i / bars.Length;
                 float linearBoost = 1.0f + (progress * 75.0f);
                 maxAmplitude *= linearBoost;
 
@@ -411,69 +466,67 @@ namespace FluentFlyoutWPF.Classes
                 currentBars[i] = intensity;
             }
 
-            for (int i = 0; i < BarCount; i++)
+            for (int i = 0; i < bars.Length; i++)
             {
-                if (currentBars[i] > _barValues[i])
+                if (currentBars[i] > bars[i])
                 {
                     // Jump up quickly
-                    _barValues[i] = currentBars[i];
+                    bars[i] = currentBars[i];
                 }
                 else
                 {
                     // Fall down slowly
-                    //_barValues[i] = (_barValues[i] * 0.9f) + (currentBars[i] * 0.1f);
-                    _barValues[i] = (_barValues[i] * 0.8f) + (currentBars[i] * 0.2f);
-                    //_barValues[i] = (_barValues[i] * 0.7f) + (currentBars[i] * 0.3f); // could be options for smoothening
-                    //_barValues[i] = (_barValues[i] * 0.6f) + (currentBars[i] * 0.4f);
+                    //bars[i] = (bars[i] * 0.9f) + (currentBars[i] * 0.1f);
+                    bars[i] = (bars[i] * 0.8f) + (currentBars[i] * 0.2f);
+                    //bars[i] = (bars[i] * 0.7f) + (currentBars[i] * 0.3f); // could be options for smoothening
+                    //bars[i] = (bars[i] * 0.6f) + (currentBars[i] * 0.4f);
                 }
             }
         }
 
         private void UpdateBitmap()
         {
-            if (_bitmap == null)
+            if (_bitmap is not { } bitmap || _capture is not { } capture || bitmap.Dispatcher.HasShutdownStarted)
                 return;
 
-            Application.Current.Dispatcher.InvokeAsync(() =>
+            bitmap.Dispatcher.InvokeAsync(() =>
             {
-                lock (_lock)
+                lock (_frameLock)
                 {
-                    if (_bitmap == null)
-                        return;
+                    if (_capture != capture) return;
 
-                    _bitmap.Lock();
+                    bitmap.Lock();
 
                     try
                     {
                         unsafe
                         {
-                            IntPtr pBackBuffer = _bitmap.BackBuffer;
-                            int stride = _bitmap.BackBufferStride;
+                            IntPtr pBackBuffer = bitmap.BackBuffer;
+                            int stride = bitmap.BackBufferStride;
                             int bufferSize = stride * ImageHeight;
 
                             Span<byte> buffer = new Span<byte>(pBackBuffer.ToPointer(), bufferSize);
 
                             buffer.Clear();
 
-                            DrawBars(stride, buffer);
+                            DrawBars(stride, buffer, _barValues);
                         }
 
-                        _bitmap.AddDirtyRect(new Int32Rect(0, 0, ImageWidth, ImageHeight));
+                        bitmap.AddDirtyRect(new Int32Rect(0, 0, ImageWidth, ImageHeight));
                     }
                     finally
                     {
-                        _bitmap.Unlock();
+                        bitmap.Unlock();
                     }
                 }
             }, System.Windows.Threading.DispatcherPriority.Render);
         }
 
-        private unsafe void DrawBars(int stride, Span<byte> buffer)
+        private unsafe void DrawBars(int stride, Span<byte> buffer, float[] bars)
         {
-            // Resolve brush once 
-            SolidColorBrush brush = BitmapHelper.SavedDominantColors.Count > 0
-                ? BitmapHelper.SavedDominantColors.Last()
-                : (SolidColorBrush)Application.Current.TryFindResource("MicaWPF.Brushes.SystemAccentColorTertiary");
+            var brush = BitmapHelper.SavedDominantColors.LastOrDefault()
+                ?? Application.Current?.TryFindResource("MicaWPF.Brushes.SystemAccentColorTertiary") as SolidColorBrush
+                ?? SystemColors.HighlightBrush;
 
             byte b = brush.Color.B;
             byte g = brush.Color.G;
@@ -485,22 +538,22 @@ namespace FluentFlyoutWPF.Classes
             int centerY = ImageHeight / 2;
 
             // Horizontal layout 
-            ComputeLayout(ImageWidth, BarCount, BarSpacing,
+            ComputeLayout(ImageWidth, bars.Length, BarSpacing,
                 out int barWidth,
                 out int offsetX);
 
             // Radius 
-            float baseRadius = GetCornerRadius();
+            float baseRadius = GetCornerRadius(bars.Length);
 
             // AA constants 
             const float aa = 1.25f;
             float invAA = 1f / aa;
 
-            for (int i = 0; i < BarCount; i++)
+            for (int i = 0; i < bars.Length; i++)
             {
                 int barX = offsetX + i * (barWidth + BarSpacing);
 
-                int barHeight = GetBarHeight(_barValues[i], barBaseline);
+                int barHeight = GetBarHeight(bars[i], barBaseline);
 
                 if (barHeight <= 0)
                     continue;
@@ -559,9 +612,9 @@ namespace FluentFlyoutWPF.Classes
         {
             return Math.Max((int)(Math.Clamp(value, 0f, 1f) * ImageHeight), baseline);
         }
-        private static float GetCornerRadius()
+        private static float GetCornerRadius(int barCount)
         {
-            return (2f * Supersample) / MathF.Max(1f, SettingsManager.Current.TaskbarVisualizerBarCount / 10f);
+            return (2f * Supersample) / MathF.Max(1f, barCount / 10f);
         }
 
         private static float ClampRadius(float r, int width, int height)
@@ -667,17 +720,16 @@ namespace FluentFlyoutWPF.Classes
 
         public void Dispose()
         {
-            Stop();
-
-            AudioDeviceMonitor.Instance.DefaultDeviceChanged -= OnDefaultDeviceChanged;
-            TryUnregisterSystemEvents();
-
-            if (_capture != null)
+            lock (_lifecycle)
             {
-                _capture.DataAvailable -= OnDataAvailable;
-                _capture.RecordingStopped -= OnRecordingStopped;
-                _capture.Dispose();
-                _capture = null;
+                if (_disposed) return;
+                _disposed = true;
+                if (_monitor is not null)
+                {
+                    _monitor.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+                    TryUnregisterSystemEvents();
+                }
+                Stop();
             }
 
             GC.SuppressFinalize(this);
