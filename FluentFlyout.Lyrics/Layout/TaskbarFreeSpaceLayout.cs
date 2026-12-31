@@ -68,8 +68,22 @@ public static class TaskbarFreeSpaceLayout
         out TaskbarInterval placement,
         double safetyGap = DefaultSafetyGap,
         double minimumLength = MinimumDisplayLength)
+        => TryPlace(taskbarLength, requestedLength, preferredStart, occupied, out placement,
+            out _, safetyGap, minimumLength);
+
+    // Keep the enclosing gap too. The measured width may be smaller than the
+    // requested width and custom offsets must not cross either neighbour.
+    internal static bool TryPlace(
+        double taskbarLength,
+        double requestedLength,
+        double preferredStart,
+        IReadOnlyList<TaskbarInterval> occupied,
+        out TaskbarInterval placement,
+        out TaskbarInterval gap,
+        double safetyGap,
+        double minimumLength)
     {
-        placement = default;
+        placement = gap = default;
 
         // 参数校验一次性做完再进主循环：这些条件都是「调用方算错了」，
         // 不该静默返回一个看似合理的位置。
@@ -88,6 +102,7 @@ public static class TaskbarFreeSpaceLayout
 
         var found = false;
         var bestPlacement = default(TaskbarInterval);
+        var bestGap = default(TaskbarInterval);
 
         // 逐个空隙试探。空隙 = [上一个禁区终点, 这个禁区起点)，
         // 以及最后一个禁区终点到任务栏末尾。
@@ -106,6 +121,7 @@ public static class TaskbarFreeSpaceLayout
         }
 
         placement = bestPlacement;
+        gap = bestGap;
         return true;
 
         void ConsiderGap(double start, double end)
@@ -131,6 +147,7 @@ public static class TaskbarFreeSpaceLayout
             {
                 found = true;
                 bestPlacement = new TaskbarInterval(candidateStart, candidateStart + length);
+                bestGap = new TaskbarInterval(start, end);
             }
         }
     }

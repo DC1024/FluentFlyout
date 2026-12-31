@@ -70,6 +70,11 @@ public partial class TaskbarWidgetControl : UserControl
     private readonly double _scale = 0.9;
     private readonly int _nativeWidgetsPadding = 216;
 
+    // Match CalculateSize's unconstrained width, including playback controls.
+    internal double DefaultWidthLimit => _isVertical
+        ? (_isSmallTaskbar ? SmallCoverImageMargin : DefaultCoverImageMargin) * _scale
+        : _nativeWidgetsPadding + MeasureControlsWidth() * _scale;
+
     /// <summary>
     /// 歌词模式下这块占位「最多能占多大」的默认上限（DIP 视觉长度）。
     ///

@@ -13,7 +13,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -22,6 +21,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Windows.Media.Control;
 using static FluentFlyout.Classes.NativeMethods;
+using PixelRect = System.Drawing.Rectangle;
 
 namespace FluentFlyout.Windows;
 
@@ -35,50 +35,20 @@ public partial class TaskbarWindow : Window
     private const double SmallTaskbarDetectionThreshold = 40;
 
     private readonly DispatcherTimer _timer;
-    private readonly int _nativeWidgetsPadding = 216;
     private readonly double _scale = 0.9;
 
     /// <summary>
     /// 歌词小组件的上限（DIP 视觉长度）——**横向专用**，也用作竖向的兜底值。
     ///
     /// 横向时是宽度上限；竖向时只是「拿不到任务栏长度时」的退路，正常路径
-    /// 走 <see cref="ResolveMaxLengthDip"/> 按主轴实际长度现算。
+    /// 由 LyricsVerticalLayout 按主轴实际长度现算。
     /// 实际定义在 <see cref="TaskbarWidgetControl.MaxLyricsWidgetLength"/>，
     /// 与 <c>MeasureDesiredWidth</c> 的默认参数共用一份。
     /// </summary>
     private const double MaxLyricsWidgetWidth = TaskbarWidgetControl.MaxLyricsWidgetLength;
 
-    /// <summary>
-    /// 任务栏占用区间的缓存有效期。
-    ///
-    /// <c>GetTaskbarXamlElementRect</c> 异步查询 Explorer。换歌和歌词换行
-    /// 可能密集触发布局，同一批元素的占用区间可以短暂复用。
-    /// 500ms 与 TaskbarLyrics 的 <c>RefreshInterval</c> 一致。
-    /// </summary>
-    private static readonly TimeSpan OccupiedCacheLifetime = TimeSpan.FromMilliseconds(500);
+    private readonly TaskbarSnapshotCache _shell = new(TaskbarShell.QueryAsync);
 
-    private TaskbarOccupancySnapshot? _occupiedSnapshot;
-
-    /// <summary>
-    /// 一次任务栏占用区间的快照（物理像素，主轴坐标）。
-    /// </summary>
-    /// <remarks>
-    /// 带 <see cref="TaskbarHandle"/> 与 <see cref="TaskbarRect"/> 是为了在
-    /// 换屏、任务栏尺寸变化、Explorer 重启后**自动失效**——
-    /// 这三种情况下旧的物理坐标毫无意义，而调用方不需要记得主动清缓存。
-    /// </remarks>
-    private readonly record struct TaskbarOccupancySnapshot(
-        IntPtr TaskbarHandle,
-        RECT TaskbarRect,
-        bool IsVertical,
-        IReadOnlyList<TaskbarInterval> Occupied,
-        long Timestamp);
-
-    private IntPtr _trayHandle;
-    private AutomationElement? _widgetElement;
-    private AutomationElement? _trayElement;
-    private AutomationElement? _taskbarFrameElement;
-    // reference to main window for flyout functions
     private MainWindow? _mainWindow;
 
     /// <summary>
@@ -108,15 +78,6 @@ public partial class TaskbarWindow : Window
     /// 一圈下来多跑一整轮布局。统一在定位结束后 flush 一次。
     /// </summary>
     private MonitorRef? _targetToPersist;
-
-    /// <summary>
-    /// 上一次**排完版**时的目标设备路径，用于让 UIA/托盘句柄这类缓存跟着换屏失效。
-    /// </summary>
-    /// <remarks>
-    /// 原来存的是设置里的序号（<c>_lastSelectedMonitor</c>），序号在插拔后可能「看起来没变
-    /// 但指向了另一块屏」，缓存就不会失效。改成设备路径后语义才对齐。
-    /// </remarks>
-    private string? _lastPositionedTargetKey;
 
     private IntPtr _lastTaskbarHandle;
     private string? _lastAutomationMonitor;
@@ -165,57 +126,6 @@ public partial class TaskbarWindow : Window
     private readonly long _repositionClockStart = Stopwatch.GetTimestamp();
 
     private bool _isClosing;
-
-    /// <summary>
-    /// 在途的 XAML 探测。每个元素最多一个，**调用方绝不等它**。
-    /// </summary>
-    /// <remarks>
-    /// 原来是 <c>Dictionary&lt;string, Task&gt;</c>，配合 <c>Task.Wait(1000)</c> 使用。
-    /// 等待发生在 UI 线程上，而本窗口是 explorer 任务栏的跨进程子窗口——
-    /// 线程一堵，explorer 对我们的同步消息与 UIA 查询也只能跟着等，
-    /// 表现为整条任务栏点不动、小组件也不再更新。现在改成「完成即用」。
-    /// </remarks>
-    private readonly Dictionary<string, Task<XamlProbeResult>> _pendingAutomationTasks = [];
-    private readonly HashSet<string> _reportedProbeChanges = [];
-
-    /// <summary>
-    /// 上一次真正据以排版过的元素矩形，按元素名分。
-    /// </summary>
-    /// <remarks>
-    /// 既用于检测几何变化，也在异步探测期间为布局提供上一次有效的边界。
-    /// </remarks>
-    private readonly Dictionary<string, Rect> _lastAppliedElementRects = [];
-
-    /// <summary>一次 XAML 探测超过这个时长就记一条 Warn（改动前超过 1000ms 直接算超时）。</summary>
-    private const int SlowAutomationQueryMs = 1000;
-
-    /// <summary>
-    /// 同一个元素两次探测之间的最小间隔。
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// 必须有这条：<c>UpdateUi</c> 结尾会按帧请求重排，歌词播放时一秒几十次。
-    /// 改动前每次调用都在 UI 线程上等到结果，等于被动限流；改成非阻塞之后，
-    /// 不去重就会变成**每帧发一轮 UIA 查询**——比原来更狠地压 explorer，
-    /// 与这次修复的目的正好相反。
-    /// </para>
-    /// <para>
-    /// 常规计时器和事件触发的重排共享这段冷却时间。
-    /// </para>
-    /// </remarks>
-    private static readonly TimeSpan ProbeCooldown = TimeSpan.FromMilliseconds(500);
-
-    /// <summary>一次探测超过这个时长还没回来就记一条 Warn，替代原来那条 "Timeout querying…"。</summary>
-    private static readonly TimeSpan StuckProbeWarnThreshold = TimeSpan.FromSeconds(5);
-
-    /// <summary>每个元素最近一次探测的发起时刻（单调时间戳）。</summary>
-    private readonly Dictionary<string, long> _lastProbeStarted = [];
-
-    /// <summary>
-    /// 一次探测的结果。<see cref="ElapsedMs"/> 用来保留「查询变慢」这条信号——
-    /// 以前它是 <c>Timeout querying…</c> 告警，改成非阻塞之后这条信息不能丢。
-    /// </summary>
-    private readonly record struct XamlProbeResult(bool Found, Rect Rect, AutomationElement? Element, long ElapsedMs);
 
     private readonly TaskbarPositionPoll _positionPoll = new();
     private static readonly TimeSpan RetryUpdateInterval = TimeSpan.FromMilliseconds(400);
@@ -646,63 +556,6 @@ public partial class TaskbarWindow : Window
         }
     }
 
-    private void UpdateWindowRegion(IntPtr windowHandle, params Rect[] rects)
-    {
-        if (!IsWindow(windowHandle))
-            return;
-
-        IntPtr rgn = CreateRectRgn(0, 0, 0, 0);
-        foreach (var r in rects)
-        {
-            // make sure rect is not empty - happens when setting elements to collapsed
-            if (r == Rect.Empty)
-                continue;
-
-            IntPtr newRgn = CreateRectRgn((int)r.Left, (int)r.Top, (int)r.Right, (int)r.Bottom);
-            if (newRgn == IntPtr.Zero)
-            {
-                Logger.Error($"Taskbar Widget error during CreateRectRgn({(int)r.Left}, {(int)r.Top}, {(int)r.Right}, {(int)r.Bottom}).");
-                goto on_error;
-            }
-
-            if (CombineRgn(rgn, rgn, newRgn, 2 /*RGN_OR*/) == 0)
-            {
-                Logger.Error($"Taskbar Widget error during CombineRgn. Combined regions: {string.Join(", ", rects.Select(i => $"RECT({(int)i.Left}, {(int)i.Top}, {(int)i.Right}, {(int)i.Bottom})"))}");
-                DeleteObject(newRgn);
-                goto on_error;
-            }
-
-            DeleteObject(newRgn);
-        }
-
-        if (SetWindowRgn(windowHandle, rgn, true) == 0)
-        {
-            Logger.Error($"Taskbar Widget error during SetWindowRgn.");
-            goto on_error;
-        }
-
-        // Simple debugging to display the window region:
-#if false
-        var whiteRect = WidgetCanvas.Children.Cast<FrameworkElement>().FirstOrDefault(e => e.Name == "test_border");
-        if (whiteRect == null)
-        {
-            whiteRect = new System.Windows.Shapes.Rectangle() { Name = "test_border", Width = 20000, Height = 20000, Fill = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Colors.Black) };
-            WidgetCanvas.Children.Add(whiteRect);
-            Canvas.SetLeft(whiteRect, -10000);
-            Canvas.SetTop(whiteRect, -10000);
-        }
-#endif
-
-        return;
-
-on_error:
-
-// All regions that were not sent without errors to SetWindowRgn must be destroyed manually
-        DeleteObject(rgn);
-        if (SetWindowRgn(windowHandle, IntPtr.Zero, true) == 0)
-            Logger.Error("Taskbar Widget error during window region reset.");
-    }
-
     /// <summary>
     /// 这一轮重排是被谁叫起来的。只用于诊断统计（见 <see cref="RepositionBudget"/>）。
     /// </summary>
@@ -730,15 +583,6 @@ on_error:
 
         /// <summary>窗口初次装配（<c>SetupWindow</c>）。</summary>
         Startup,
-
-        /// <summary>
-        /// XAML 探测拿到的元素矩形变了，补一次重排（见 <c>ScheduleRepositionAfterProbe</c>）。
-        /// </summary>
-        /// <remarks>
-        /// 单列一项是为了让预算告警能区分「谁在频繁请求」：这条来源本应极其罕见，
-        /// 一旦它出现在 <c>Summarize()</c> 的前排，说明元素矩形在反复抖动。
-        /// </remarks>
-        WidgetProbe,
     }
 
     private void PollPosition()
@@ -752,32 +596,11 @@ on_error:
             GetWindowRect(host, out var rect) && GetParent(new WindowInteropHelper(this).Handle) == host)
         {
             var bounds = new TaskbarPositionPoll.Host(host, rect.Left, rect.Top, rect.Right, rect.Bottom, GetDpiForWindow(host));
-            if (!_positionPoll.ShouldRefresh(Stopwatch.GetElapsedTime(_repositionClockStart), bounds, HasChangedProbe()))
+            if (!_positionPoll.ShouldRefresh(Stopwatch.GetElapsedTime(_repositionClockStart), bounds, _shell.HasNewBounds))
                 return;
         }
 
         UpdatePosition(RepositionReason.Timer);
-    }
-
-    private bool HasChangedProbe()
-    {
-        bool changed = false;
-        foreach (var (name, pending) in _pendingAutomationTasks)
-        {
-            // A settings change can make a completed probe irrelevant. It may
-            // wake layout once, but must not turn every idle tick into a resize.
-            if (!pending.IsCompletedSuccessfully || _reportedProbeChanges.Contains(name)) continue;
-            var result = pending.Result;
-            bool hadBounds = _lastAppliedElementRects.TryGetValue(name, out var previous);
-            bool hasBounds = result.Found && !result.Rect.IsEmpty;
-            if (hadBounds != hasBounds || (hasBounds && previous != result.Rect))
-            {
-                _reportedProbeChanges.Add(name);
-                changed = true;
-            }
-        }
-        if (changed) _occupiedSnapshot = null;
-        return changed;
     }
 
     private void UpdatePosition(RepositionReason reason = RepositionReason.Timer)
@@ -908,30 +731,7 @@ on_error:
 
         _lastTaskbarHandle = taskbarHandle;
         _lastAutomationMonitor = selectedMonitor;
-        _occupiedSnapshot = null;
-        _trayHandle = IntPtr.Zero;
-        _widgetElement = null;
-        _trayElement = null;
-        _taskbarFrameElement = null;
-        _pendingAutomationTasks.Clear();
-        _reportedProbeChanges.Clear();
-        // 换了任务栏，上一次据以排版的矩形就不再可比——
-        // 不清掉的话新任务栏第一次探测出的矩形会被当成「没变」，重排被白白抑制。
-        _lastAppliedElementRects.Clear();
-        _lastProbeStarted.Clear();
-    }
-
-    /// <summary>
-    /// 缓存（托盘句柄 / UIA 元素）是不是还属于「当前这个目标屏」。
-    /// </summary>
-    /// <remarks>
-    /// 换屏后这些句柄全部失效：<c>TrayNotifyWnd</c> 是任务栏的子窗口，
-    /// UIA 元素挂在 `taskbarHandle` 下面，父窗口变了旧引用就指向另一条栏。
-    /// 用设备路径比较而不是设置里的序号——序号插拔后可能「看起来没变但指向了另一块屏」。
-    /// </remarks>
-    private bool IsPositionedForCurrentTarget()
-    {
-        return string.Equals(_lastPositionedTargetKey, _target?.DevicePath, StringComparison.OrdinalIgnoreCase);
+        _shell.Reset();
     }
 
     /// <summary>
@@ -971,6 +771,7 @@ on_error:
             return;
         }
 
+        _shell.Reset();
         UpdatePosition(RepositionReason.Startup);
     }
 
@@ -980,9 +781,7 @@ on_error:
         bool isMainTaskbarSelected,
         RepositionReason reason)
     {
-        // Prevent overlapping updates - if a previous update is still running
-        // (e.g. waiting for an automation query timeout), remember the request
-        // and replay it once after this pass instead of dropping it.
+        // Coalesce reentrant layout requests and replay once after this pass.
         if (_positionUpdateInProgress)
         {
             _pendingRepositionReason = reason;
@@ -994,7 +793,8 @@ on_error:
         try
         {
             // get DPI scaling
-            double dpiScale = GetDpiForWindow(taskbarHandle) / 96.0;
+            uint dpi = GetDpiForWindow(taskbarHandle);
+            double dpiScale = dpi / 96.0;
 
             // Guard against invalid DPI (e.g. during explorer restart when handle is stale)
             if (dpiScale <= 0 || !IsWindow(taskbarHandle) || !IsWindow(taskbarWindowHandle))
@@ -1007,38 +807,23 @@ on_error:
                 return;
             }
 
-            // Get Taskbar dimensions
-            RECT taskbarRect;
-
-            if (!SettingsManager.Current.LegacyTaskbarWidthEnabled)
+            if (!GetWindowRect(taskbarHandle, out var host) || host.Right <= host.Left || host.Bottom <= host.Top)
             {
-                // first, try to find the Taskbar.TaskbarFrame element in the XAML
-                // this should give us the actual bounds of the taskbar, excluding invisible margins on some Windows configurations
-                (bool success, Rect result) = GetTaskbarFrameRect(taskbarHandle);
-                if (success)
-                {
-                    taskbarRect = new RECT
-                    {
-                        Left = (int)result.Left,
-                        Top = (int)result.Top,
-                        Right = (int)result.Right,
-                        Bottom = (int)result.Bottom
-                    };
-                }
-                else
-                {
-                    // fallback to GetWindowRect if we fail to get the frame bounds for some reason
-                    GetWindowRect(taskbarHandle, out taskbarRect);
-                }
-            }
-            else
-            {
-                // legacy method - GetWindowRect on the entire taskbar, which includes invisible margins on some Windows configurations
-                GetWindowRect(taskbarHandle, out taskbarRect);
+                ShowWindow(taskbarWindowHandle, 0 /* SW_HIDE */);
+                return;
             }
 
-            int taskbarHeight = taskbarRect.Bottom - taskbarRect.Top;
-            int taskbarWidth = taskbarRect.Right - taskbarRect.Left;
+            var key = new TaskbarPositionPoll.Host(taskbarHandle, host.Left, host.Top, host.Right, host.Bottom, dpi);
+            var snapshot = _shell.Get(key, Stopwatch.GetElapsedTime(_repositionClockStart));
+            var taskbarRect = PixelRect.FromLTRB(host.Left, host.Top, host.Right, host.Bottom);
+            if (!SettingsManager.Current.LegacyTaskbarWidthEnabled && snapshot != null)
+            {
+                var frame = PixelRect.Intersect(taskbarRect, snapshot.Frame);
+                if (frame.Width > 0 && frame.Height > 0) taskbarRect = frame;
+            }
+
+            int taskbarHeight = taskbarRect.Height;
+            int taskbarWidth = taskbarRect.Width;
 
             // Vertical taskbar support: rotate and reposition widget when taskbar is taller than wide
             bool isVertical = taskbarHeight > taskbarWidth;
@@ -1056,32 +841,33 @@ on_error:
             ScreenToClient(taskbarHandle, ref containerPos);
 
             // Apply using SetWindowPos (Bypassing WPF layout engine).
-            // HWND_TOP keeps this child window at the top of the taskbar's child z-order:
-            // Explorer's taskbar XAML content bridge (Windows.UI.Composition.DesktopWindowContentBridge)
-            // spans the whole taskbar and otherwise ends up above this window, hiding the widget.
-            // Do NOT pass SWP_NOZORDER here, it would turn hWndInsertAfter into a no-op.
+            var (widget, visualizer) = PositionControls(taskbarHandle, taskbarRect, snapshot,
+                dpiScale, isMainTaskbarSelected, isVertical);
+            // A pending first probe or a full taskbar has no safe click target.
+            // Keep polling with an empty region so a freed slot can be reclaimed.
+            if (!TaskbarShell.TryApplyRegion(taskbarWindowHandle, widget, visualizer))
+            {
+                // Resetting the region to NULL would intercept the entire taskbar.
+                Logger.Warn("Could not restrict the taskbar hit region. Retrying on the next poll.");
+                ShowWindow(taskbarWindowHandle, 0 /* SW_HIDE */);
+                return;
+            }
+
+            // HWND_TOP keeps this child above Explorer's full-width XAML bridge.
             SetWindowPos(taskbarWindowHandle, HWND_TOP,
                      containerPos.X, containerPos.Y,
                      containerWidth, containerHeight,
-                     SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
-            var wRect = PositionWidget(taskbarHandle, taskbarRect, dpiScale, isMainTaskbarSelected, isVertical);
-            var vRect = PositionVisualizer(taskbarHandle, taskbarRect, dpiScale, isMainTaskbarSelected, isVertical);
+                     SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (Visibility == Visibility.Visible ? SWP_SHOWWINDOW : 0));
 
-            UpdateWindowRegion(taskbarWindowHandle, wRect, vRect);
-
-            if (_logFirstPosition)
+            if (_logFirstPosition && !widget.IsEmpty)
             {
                 _logFirstPosition = false;
                 Logger.Info(
                     $"Taskbar widget positioned (first time for this window): reason={reason}, " +
                     $"origin=({containerPos.X},{containerPos.Y}), size={containerWidth}x{containerHeight}, " +
-                    $"widget={wRect}, visualizer={vRect}");
+                    $"widget={widget}, visualizer={visualizer}");
             }
 
-            // 这一轮已经排完版，目标才算「真正生效」——UIA/托盘句柄缓存以它为失效依据。
-            _lastPositionedTargetKey = _target?.DevicePath;
-
-            // 迁移/签名重连的产物在这里落地（不能放在解析里，会重入布局）。
             FlushPendingTargetPersist();
         }
         finally
@@ -1134,7 +920,7 @@ on_error:
     /// 也不要让一整块歌词在边界情况下随定时刷新来回翻转。
     /// </para>
     /// </remarks>
-    private static bool IsTaskbarFlushLeft(IntPtr taskbarHandle, RECT taskbarRect)
+    private static bool IsTaskbarFlushLeft(IntPtr taskbarHandle, PixelRect taskbarRect)
     {
         if (taskbarHandle == IntPtr.Zero)
         {
@@ -1166,554 +952,71 @@ on_error:
         }
     }
 
-    private Rect PositionWidget(IntPtr taskbarHandle, RECT taskbarRect, double dpiScale, bool isMainTaskbarSelected, bool isVertical)
+    private (Rect Widget, Rect Visualizer) PositionControls(IntPtr taskbarHandle, PixelRect taskbar,
+        TaskbarSnapshot? snapshot, double dpiScale, bool isMainTaskbarSelected, bool isVertical)
     {
-        if (!SettingsManager.Current.TaskbarWidgetEnabled)
-            return Rect.Empty;
+        var settings = SettingsManager.Current;
+        if (!settings.TaskbarWidgetEnabled || snapshot == null)
+            return (Rect.Empty, Rect.Empty);
 
-        bool isTaskbarOnLeft = isVertical && IsTaskbarFlushLeft(taskbarHandle, taskbarRect);
+        bool isTaskbarOnLeft = isVertical && IsTaskbarFlushLeft(taskbarHandle, taskbar);
         Widget.SetVerticalMode(isVertical, isTaskbarOnLeft);
-
-        // 竖排歌词的左右镜像必须在这里定：任务栏贴左侧时主列要贴屏幕边缘，
-        // 而不是继续贴屏幕中间（真机反馈的「左侧方向不对」）。
-        // 必须在 CalculateSize / MeasureDesiredWidth 之前写入——那两个方法
-        // 会读面板长度，而长度由列数决定，列的位置由这个标志决定。
         Widget.SetVerticalMirror(isTaskbarOnLeft);
 
-        int taskbarHeight = taskbarRect.Bottom - taskbarRect.Top;
-        int taskbarWidth = taskbarRect.Right - taskbarRect.Left;
+        int length = isVertical ? taskbar.Height : taskbar.Width;
+        double maxDip = isVertical
+            ? LyricsVerticalLayout.ResolveMaxMainAxisLength(length / dpiScale)
+            : MaxLyricsWidgetWidth;
+        double desiredDip = Widget.IsLyricsMode
+            ? Math.Min(Widget.MeasureDesiredWidth(maxDip), maxDip)
+            : Widget.DefaultWidthLimit;
+        int desiredWidth = (int)Math.Ceiling(desiredDip * dpiScale);
+        int visualizerWidth = settings.TaskbarVisualizerEnabled
+            ? (int)Math.Ceiling(TaskbarVisualizer.Width * dpiScale)
+            : 0;
 
-        // 先按「理想宽度」算一遍，再去实测任务栏可用区间，
-        // 用区间长度作为上限重算。见 ComputeWidgetBudget。
-        var budget = ComputeWidgetBudget(taskbarHandle, taskbarRect, dpiScale, isVertical);
+        // Re-read even if the host window and the cached XAML controls are
+        // unchanged. Explorer can rebuild or resize just the tray child.
+        var tray = isMainTaskbarSelected ? TaskbarShell.GetChildBounds(taskbarHandle, "TrayNotifyWnd") : null;
+        var occupied = snapshot.Occupied(taskbar, isVertical, settings.TaskbarWidgetPadding, tray);
+        var slot = TaskbarWidgetSlot.Find(length, desiredWidth, visualizerWidth,
+            settings.TaskbarWidgetPosition, dpiScale, occupied);
+        if (slot is not { } space)
+            return (Rect.Empty, Rect.Empty);
 
-        // Calculate widget size
-        var (logicalWidth, logicalHeight) = Widget.CalculateSize(dpiScale, budget);
-
+        var (logicalWidth, logicalHeight) = Widget.CalculateSize(dpiScale, space.WidgetLimit / dpiScale);
         int physicalWidth = (int)(logicalWidth * dpiScale * _scale);
         int physicalHeight = (int)(logicalHeight * dpiScale);
+        // Playback controls have a minimum intrinsic size. Do not spill into
+        // the next system button when that alone is wider than our budget.
+        if (physicalWidth <= 0 || physicalWidth > space.WidgetLimit)
+            return (Rect.Empty, Rect.Empty);
 
-        // Apply orientation transform
-        Widget.LayoutTransform = isVertical ? new System.Windows.Media.RotateTransform(90) : null;
-        Widget.RenderTransform = System.Windows.Media.Transform.Identity;
-
-        // On a vertical taskbar the widget is rotated 90°, so the axes flip:
-        //   primarySize = taskbarHeight, positioning runs along Y
-        //   physicalWidth  = visual extent along primary axis (logical width = visual height after rotation)
-        //   physicalHeight = visual extent along cross axis   (logical height = visual width after rotation)
-        //
-        // 次轴居中与轴对调留在下面交给 WidgetPlacement.Resolve——那段是纯算术，
-        // 四种方向 × 三档 DPI 由 Core 单测精确断言。本机摆不出竖向任务栏
-        // （见文档 7.2.6），不抽出来就没有任何一条断言能碰到「左/右」这两列。
-        int primarySize = isVertical ? taskbarHeight : taskbarWidth;
-
-        // Primary axis position (calculated per-case below)
-        int primaryPos = 0;
-
-        switch (SettingsManager.Current.TaskbarWidgetPosition)
-        {
-            case 0: // near start (left for horizontal, top for vertical)
-                primaryPos = 20;
-
-                // 先定锚点，再让出频谱的宽度。**顺序不能反**：
-                // 下面 padding 分支是赋值（primaryPos = …）而不是累加，
-                // 先加偏移会被它覆盖掉，频谱就正好盖在 Widgets 按钮上。
-                // 频谱与歌词同时打开时这条路径每次更新都会走到。
-                if (SettingsManager.Current.TaskbarWidgetPadding)
-                {
-                    try
-                    {
-                        // find widget button in XAML
-                        (bool found, Rect nativeWidgetRect) = GetTaskbarWidgetRect(taskbarHandle);
-
-                        // Accept only if the native Widgets button is in the start half of the taskbar
-                        bool inStartHalf = isVertical
-                            ? nativeWidgetRect.Bottom < (taskbarRect.Top + taskbarRect.Bottom) / 2.0
-                            : nativeWidgetRect.Right < (taskbarRect.Left + taskbarRect.Right) / 2.0;
-
-                        if (found && inStartHalf)
-                        {
-                            // Convert absolute screen position to relative position within taskbar
-                            primaryPos = isVertical
-                                ? (int)(nativeWidgetRect.Bottom - taskbarRect.Top) + 2
-                                : (int)(nativeWidgetRect.Right - taskbarRect.Left) + 2;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        // fallback to default padding
-                        Logger.Warn(ex, "Failed to get Widgets button position.");
-                        primaryPos += _nativeWidgetsPadding + 2;
-                    }
-                }
-
-                if (SettingsManager.Current.TaskbarVisualizerEnabled && SettingsManager.Current.TaskbarVisualizerPosition == 0)
-                    primaryPos += (int)(TaskbarVisualizer.Width * dpiScale) + 4;
-
-                break;
-
-            case 1: // center of the taskbar
-                primaryPos = (primarySize - physicalWidth) / 2;
-
-                if (SettingsManager.Current.TaskbarVisualizerEnabled)
-                    if (SettingsManager.Current.TaskbarVisualizerPosition == 0)
-                        primaryPos += (int)(TaskbarVisualizer.Width * dpiScale) / 2 + 4;
-                    else
-                        primaryPos -= (int)(TaskbarVisualizer.Width * dpiScale) / 2 - 4;
-                break;
-
-            case 2: // near end (right for horizontal, bottom for vertical)
-                try
-                {
-                    if (SettingsManager.Current.TaskbarVisualizerEnabled && SettingsManager.Current.TaskbarVisualizerPosition == 1)
-                        primaryPos -= (int)(TaskbarVisualizer.Width * dpiScale) - 4;
-
-                    // Horizontal only: try to position next to native Widgets button on the end side
-                    if (!isVertical && SettingsManager.Current.TaskbarWidgetPadding)
-                    {
-                        try
-                        {
-                            // find widget button in XAML
-                            (bool found, Rect nativeWidgetRect) = GetTaskbarWidgetRect(taskbarHandle);
-
-                            // make sure it's on the right side, otherwise ignore (widget might be to the left)
-                            if (found && nativeWidgetRect.Left > (taskbarRect.Left + taskbarRect.Right) / 2.0)
-                            {
-                                // Convert absolute screen position to relative position within taskbar
-                                primaryPos += (int)(nativeWidgetRect.Left - taskbarRect.Left) - 1 - physicalWidth;
-                                break;
-                            }
-                        }
-                        catch (Exception ex) // catch exception when getting widget position
-                        {
-                            Logger.Warn(ex, "Failed to get Widgets button position.");
-                        }
-                    }
-
-                    // try to position next to system tray
-                    if (!isMainTaskbarSelected)
-                    {
-                        // find secondary tray with automation
-                        (bool found, Rect trayRect) = GetSystemTrayRect(taskbarHandle);
-
-                        if (found)
-                        {
-                            // Convert absolute screen position to relative position within taskbar
-                            double trayOffset = isVertical
-                                ? trayRect.Top - taskbarRect.Top
-                                : trayRect.Left - taskbarRect.Left;
-                            primaryPos += (int)trayOffset - physicalWidth - (isVertical ? 2 : 1);
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        // Primary taskbar: for vertical, try automation first (more reliable on ExplorerPatcher)
-                        if (isVertical)
-                        {
-                            (bool trayFound, Rect trayAutomationRect) = GetSystemTrayRect(taskbarHandle);
-                            if (trayFound && trayAutomationRect.Top >= taskbarRect.Top)
-                            {
-                                primaryPos += (int)(trayAutomationRect.Top - taskbarRect.Top) - physicalWidth - 2;
-                                break;
-                            }
-                        }
-
-                        // Primary taskbar: TrayNotifyWnd (original approach for horizontal, fallback for vertical)
-                        if (_trayHandle == IntPtr.Zero || !IsPositionedForCurrentTarget())
-                            _trayHandle = FindWindowEx(taskbarHandle, IntPtr.Zero, "TrayNotifyWnd", null);
-
-                        if (_trayHandle != IntPtr.Zero)
-                        {
-                            GetWindowRect(_trayHandle, out RECT trayWndRect);
-                            // Convert absolute screen position to relative position within taskbar
-                            double trayOffset = isVertical
-                                ? trayWndRect.Top - taskbarRect.Top
-                                : trayWndRect.Left - taskbarRect.Left;
-
-                            // For vertical: validate the tray is in the lower half of the taskbar
-                            if (!isVertical || trayOffset > taskbarHeight / 2)
-                            {
-                                primaryPos += (int)trayOffset - physicalWidth - (isVertical ? 2 : 6); // trayOffset isn't 100% accurate, so we subtract a few pixels
-                                break;
-                            }
-                        }
-                        else if (!isVertical)
-                        {
-                            // TrayNotifyWnd not found on horizontal: fallback to right alignment,
-                            // since we are aligning to the right side and know the size of the taskbar.
-                            primaryPos += taskbarWidth - physicalWidth - 20;
-                            break;
-                        }
-                    }
-
-                    // Final fallback: place near the end of the taskbar
-                    primaryPos += primarySize - physicalWidth - 20;
-                }
-                catch (Exception ex)
-                {
-                    // Fallback to left alignment
-                    Logger.Warn(ex, "Failed to get System Tray position.");
-                    primaryPos = isVertical ? primarySize - physicalWidth - 20 : 20;
-                }
-                break;
-        }
-
-        primaryPos += SettingsManager.Current.TaskbarWidgetManualPadding;
-
-        // 画布坐标（DIP）：竖向时主轴走 Top、次轴居中走 Left，横向相反。
-        // 屏幕占位矩形在竖向要换宽高——旋转只发生在渲染层，屏幕不知道这回事。
-        var placement = WidgetPlacement.Resolve(
-            taskbarWidth,
-            taskbarHeight,
-            isVertical,
-            physicalWidth,
-            physicalHeight,
-            primaryPos,
-            dpiScale);
-
+        var (widgetStart, visualizerStart) = space.Arrange(physicalWidth,
+            settings.TaskbarVisualizerPosition == 0, settings.TaskbarWidgetManualPadding);
+        var placement = WidgetPlacement.Resolve(taskbar.Width, taskbar.Height, isVertical,
+            physicalWidth, physicalHeight, widgetStart, dpiScale);
+        Widget.LayoutTransform = isVertical ? new RotateTransform(90) : Transform.Identity;
+        Widget.RenderTransform = Transform.Identity;
         Canvas.SetLeft(Widget, placement.CanvasLeft);
         Canvas.SetTop(Widget, placement.CanvasTop);
         Widget.Width = physicalWidth / dpiScale;
         Widget.Height = physicalHeight / dpiScale;
+        var widget = new Rect(placement.RectX, placement.RectY, placement.RectWidth, placement.RectHeight);
 
-        return new Rect(placement.RectX, placement.RectY, placement.RectWidth, placement.RectHeight);
-    }
+        TaskbarVisualizer.Visibility = space.VisualizerWidth > 0 ? Visibility.Visible : Visibility.Hidden;
+        if (space.VisualizerWidth == 0) return (widget, Rect.Empty);
 
-    /// <summary>
-    /// 算出小组件这块占位「最多能用多宽」，单位是 **DIP 视觉宽度**
-    /// （与 <c>_nativeWidgetsPadding = 216</c> 同一坐标系）。
-    ///
-    /// 这是 P3-8/P3-9 的核心：把「与原生小组件等宽」这个硬编码常量，
-    /// 换成「先问自己要多大，再问任务栏给不给」的两遍流程。
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// 为什么是两遍：区间依赖宽度（要放多宽才知道能塞进哪个缝），
-    /// 宽度又依赖区间（能塞多宽才知道放多大）。这个环不能靠迭代解，
-    /// 因为第二遍只会把宽度**改小**——一旦变小，原来找到的缝只会更宽松，
-    /// 不需要重新求位置。所以一遍「理想宽度 → 求缝」，一遍「缝长 → 压宽度」即可。
-    /// </para>
-    /// <para>
-    /// 三种情况刻意分开处理，避免「为了新功能牺牲老行为」：
-    /// </para>
-    /// <list type="bullet">
-    /// <item>非歌词模式：直接返回 <c>null</c>，<c>CalculateSize</c> 走原来的 216 常量，
-    /// 行为与改动前逐像素一致。</item>
-    /// <item>歌词模式但拿不到占用区间（UIA 失败 / 托盘元素不存在）：返回
-    /// <see cref="MaxLyricsWidgetWidth"/>（480，与 <c>desiredDip</c> 取小），
-    /// 比 216 宽但仍是个有界值。**按主轴现算的自适应上限不参与这条退路**，
-    /// 理由见下方 <c>fallbackWidth</c> 的注释。</item>
-    /// <item>歌词模式且拿到区间：返回实测可用长度，且**不超过**理想宽度。</item>
-    /// </list>
-    /// <para>
-    /// <b>单位换算点只有一处</b>：交给 <see cref="TaskbarWidthBudget.Resolve"/> 前乘
-    /// <c>dpiScale</c> 换成物理像素，出来后除回去。这个函数之外的所有宽度
-    /// 都是 DIP 视觉宽度——包括 <see cref="MaxLyricsWidgetWidth"/>。
-    /// 所有降级判定与算术都在 <see cref="TaskbarWidthBudget"/> 里，
-    /// 这里只负责取数，便于单测覆盖。
-    /// </para>
-    /// </remarks>
-    /// <returns>DIP 视觉宽度上限；<c>null</c> 表示「不参与避让，用原有常量」。</returns>
-    private double? ComputeWidgetBudget(IntPtr taskbarHandle, RECT taskbarRect, double dpiScale, bool isVertical)
-    {
-        if (!Widget.IsLyricsMode || !double.IsFinite(dpiScale) || dpiScale <= 0)
-        {
-            return null;
-        }
-
-        // 任务栏主轴长度，换算到「相对任务栏左上角的物理像素」，
-        // 与 UIA 返回的矩形同一坐标系。
-        //
-        // 必须先求它：竖向的「能占多长」上限是按它现算的，不是常量。
-        var taskbarLength = isVertical
-            ? taskbarRect.Bottom - taskbarRect.Top
-            : taskbarRect.Right - taskbarRect.Left;
-
-        var maxLengthDip = ResolveMaxLengthDip(taskbarLength, dpiScale, isVertical);
-        var desiredDip = Math.Min(Widget.MeasureDesiredWidth(maxLengthDip), maxLengthDip);
-
-        if (taskbarLength <= 0 || !double.IsFinite(desiredDip) || desiredDip <= 0)
-        {
-            return MaxLyricsWidgetWidth;
-        }
-
-        // 频谱与歌词同时开时，频谱要占的那一段必须从预算里扣掉。
-        //
-        // 它不是「障碍物」而是「同伴」：PositionVisualizer 永远把它贴在小组件
-        // 旁边（见 PositionWidget 里 +Width+4 的偏移），所以只要向避让算法
-        // 多要 84+4，扣回来就是歌词自己的宽度。若把它当固定区间塞进
-        // occupied，避让算法会把「小组件自己现在占的地方」当成禁区，
-        // 宽度会逐帧萎缩（详见 GetOccupiedIntervals 的 remarks）。
-        var visualizerExtraDip = SettingsManager.Current.TaskbarVisualizerEnabled
-            ? TaskbarVisualizer.Width + 4
-            : 0;
-
-        var occupied = GetOccupiedIntervals(taskbarHandle, taskbarRect, isVertical);
-
-        // 进避让算法前统一换成物理像素：UIA 与 GetWindowRect 都是物理坐标，
-        // 而 desiredDip / MaxLyricsWidgetWidth 是 DIP 视觉宽度。
-        // 这个换算是本函数唯一的单位边界，进出各一次。
-        //
-        // fallbackWidth 刻意仍是 480，**不跟着竖向上限变大**：它表示
-        // 「一个空隙都塞不进去 / 占用区未知」时退回的有界常量。那种情况下
-        // 任务栏已经没有空间了，退回一个更大的值只会压到托盘图标上。
-        // 它同样不预先扣频谱宽度——扣在下面统一做，于是退路下歌词实际拿
-        // 480−88=392：频谱在场时把 480 全给歌词，加 84 就会顶到托盘。
-        var budget = TaskbarWidthBudget.Resolve(
-            desiredWidth: (desiredDip + visualizerExtraDip) * dpiScale,
-            fallbackWidth: MaxLyricsWidgetWidth * dpiScale,
-            taskbarLength: taskbarLength,
-            preferredStart: ResolvePreferredStart(taskbarLength),
-            occupied: occupied);
-
-        switch (budget.Outcome)
-        {
-            case WidthBudgetOutcome.NoUsableGap:
-                Logger.Debug(
-                    "Lyrics widget has no usable taskbar gap (length={0}, desired={1}px); falling back to bounded width {2} DIP.",
-                    taskbarLength, desiredDip * dpiScale, MaxLyricsWidgetWidth);
-                break;
-
-            case WidthBudgetOutcome.OccupancyUnknown:
-                Logger.Debug(
-                    "Taskbar occupancy unknown; lyrics widget falls back to bounded width {0} DIP.",
-                    MaxLyricsWidgetWidth);
-                break;
-        }
-
-        // 换回 DIP 视觉宽度。budget.Width 是物理像素，而 CalculateSize 的预算
-        // 是「乘过 _scale 的视觉宽度」，所以只除 dpiScale，不除 _scale。
-        //
-        // 再扣掉上面多要的频谱宽度。扣完可能不足 100 DIP（任务栏挤到极限），
-        // 那时歌词只剩一条细缝——这比让它压到托盘图标上要好。
-        var widthDip = (budget.Width / dpiScale) - visualizerExtraDip;
-
-        return Math.Max(widthDip, 0);
-    }
-
-    /// <summary>
-    /// 歌词块「能占多长/多宽」的上限（DIP 视觉宽度）。
-    ///
-    /// 横向：固定 <see cref="MaxLyricsWidgetWidth"/>（480）。横向超长的句子
-    /// 会走滚动（见 <c>LyricsPanel</c> 的跑马灯逻辑），不需要把块做大；
-    /// 而 480 正好挡住任务栏中部的应用按钮。
-    ///
-    /// 竖向：**按任务栏实际主轴长度现算**（<see cref="LyricsVerticalLayout.ResolveMaxMainAxisLength"/>）。
-    /// 这个值决定一句能同时看到几个字：超出的部分照样排出来、靠面板沿主轴
-    /// 平移带进视口（见 <c>LyricsPanel.VerticalScroll.cs</c>），但视口本身
-    /// 还是越宽越好读——4K 竖屏主轴两千多 DIP，继续用 480 会让长句多滚一大截。
-    /// </summary>
-    /// <param name="taskbarLength">任务栏主轴长度（物理像素）。</param>
-    private static double ResolveMaxLengthDip(double taskbarLength, double dpiScale, bool isVertical)
-    {
-        if (!isVertical || taskbarLength <= 0 || !double.IsFinite(dpiScale) || dpiScale <= 0)
-        {
-            return MaxLyricsWidgetWidth;
-        }
-
-        return LyricsVerticalLayout.ResolveMaxMainAxisLength(taskbarLength / dpiScale);
-    }
-
-    /// <summary>
-    /// 期望起点，用来在多个空隙里挑「最符合用户设置的那个」。
-    ///
-    /// <see cref="TaskbarFreeSpaceLayout.TryPlace"/> 用哨兵值表达「越靠前越好」
-    /// 和「越靠后越好」，正好对应 <c>TaskbarWidgetPosition</c> 的 0 和 2；
-    /// 居中则给真实中点。
-    /// </summary>
-    private static double ResolvePreferredStart(double taskbarLength)
-    {
-        return SettingsManager.Current.TaskbarWidgetPosition switch
-        {
-            0 => -1,                      // near start：越靠前越好
-            2 => taskbarLength + 1,       // near end：越靠后越好
-            _ => taskbarLength / 2,       // center
-        };
-    }
-
-    /// <summary>
-    /// 取任务栏上已被占用的区间（主轴坐标，相对任务栏左上角的物理像素）。
-    ///
-    /// 返回 <c>null</c> 表示「不知道」——与「知道且为空」是两回事，
-    /// 调用方必须区别对待，否则一次 UIA 超时就会让歌词盖住托盘。
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// 只取两块：Widgets 按钮与系统托盘。任务栏上的应用按钮不取——
-    /// 那是用户正在用的东西，UIA 逐个枚举几十个按钮的代价远超收益，
-    /// 而 <see cref="TaskbarFreeSpaceLayout"/> 的 <c>safetyGap</c> 已经
-    /// 保证不会贴到相邻元素上。
-    /// </para>
-    /// <para>
-    /// <b>频谱刻意不在这里</b>，尽管它也是我们画的。避让算法只能处理
-    /// 「固定障碍物」，而频谱永远被 <see cref="PositionVisualizer"/> 贴在
-    /// 小组件边上——把它当障碍物会形成正反馈：本帧小组件宽 W，频谱就在
-    /// 它右侧，于是下一帧的空隙变成「W − safetyGap」，再下一帧又少 8……
-    /// 宽度会逐帧萎缩到下限再跳回 480，表现为一条慢速抖动。
-    /// 正确做法是把它当「同伴」：长度从预算里扣（见
-    /// <see cref="ComputeWidgetBudget"/> 的 <c>visualizerExtraDip</c>），
-    /// 而不是作为禁区把空隙切开。
-    /// </para>
-    /// <para>
-    /// 缓存 500ms，避免换歌和歌词换行时重复查询跨进程 UIA 元素。
-    /// </para>
-    /// </remarks>
-    private IReadOnlyList<TaskbarInterval>? GetOccupiedIntervals(IntPtr taskbarHandle, RECT taskbarRect, bool isVertical)
-    {
-        var now = Stopwatch.GetTimestamp();
-
-        if (_occupiedSnapshot is { } cached &&
-            cached.TaskbarHandle == taskbarHandle &&
-            cached.IsVertical == isVertical &&
-            cached.TaskbarRect.Left == taskbarRect.Left &&
-            cached.TaskbarRect.Top == taskbarRect.Top &&
-            cached.TaskbarRect.Right == taskbarRect.Right &&
-            cached.TaskbarRect.Bottom == taskbarRect.Bottom &&
-            Stopwatch.GetElapsedTime(cached.Timestamp, now) < OccupiedCacheLifetime)
-        {
-            return cached.Occupied;
-        }
-
-        var occupied = new List<TaskbarInterval>(2);
-        var anyQuerySucceeded = false;
-
-        // Widgets 按钮
-        if (TryGetOccupiedInterval(() => GetTaskbarWidgetRect(taskbarHandle), taskbarRect, isVertical, out var widgetInterval))
-        {
-            occupied.Add(widgetInterval);
-            anyQuerySucceeded = true;
-        }
-
-        // 系统托盘
-        if (TryGetOccupiedInterval(() => GetSystemTrayRect(taskbarHandle), taskbarRect, isVertical, out var trayInterval))
-        {
-            occupied.Add(trayInterval);
-            anyQuerySucceeded = true;
-        }
-
-        if (!anyQuerySucceeded)
-        {
-            // 两块 UIA 查询全失败：视为「不知道」。注意**不写缓存**——
-            // 下一次调用立刻重试，而不是把「未知」缓存 500ms。
-            _occupiedSnapshot = null;
-            return null;
-        }
-
-        _occupiedSnapshot = new TaskbarOccupancySnapshot(
-            taskbarHandle, taskbarRect, isVertical, occupied, now);
-
-        return occupied;
-    }
-
-    /// <summary>
-    /// 把一次 UIA 元素查询结果转成主轴区间。
-    ///
-    /// 元素可能落在任务栏外（副屏任务栏上的托盘有时报出主屏坐标），
-    /// 这种情况按「查询失败」处理而不是塞一个越界区间进去——
-    /// <see cref="TaskbarFreeSpaceLayout"/> 会裁掉越界部分，
-    /// 但裁剩的碎片会让空隙判断变得莫名其妙。
-    /// </summary>
-    private static bool TryGetOccupiedInterval(
-        Func<(bool found, Rect rect)> query,
-        RECT taskbarRect,
-        bool isVertical,
-        out TaskbarInterval interval)
-    {
-        interval = default;
-
-        try
-        {
-            var (found, rect) = query();
-            if (!found || rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
-            {
-                return false;
-            }
-
-            if (isVertical)
-            {
-                var start = rect.Top - taskbarRect.Top;
-                var end = rect.Bottom - taskbarRect.Top;
-                if (end <= 0 || start >= taskbarRect.Bottom - taskbarRect.Top)
-                {
-                    return false;
-                }
-
-                interval = new TaskbarInterval(start, end);
-            }
-            else
-            {
-                var start = rect.Left - taskbarRect.Left;
-                var end = rect.Right - taskbarRect.Left;
-                if (end <= 0 || start >= taskbarRect.Right - taskbarRect.Left)
-                {
-                    return false;
-                }
-
-                interval = new TaskbarInterval(start, end);
-            }
-
-            return true;
-        }
-        catch (Exception ex)
-        {
-            // 这里不记 Warn：UIA 在任务栏刷新期间失败是常态，
-            // 每 500ms 一条 Warn 会把日志刷满。
-            Logger.Debug(ex, "Failed to query taskbar element bounds for occupancy.");
-            return false;
-        }
-    }
-
-    private Rect PositionVisualizer(IntPtr taskbarHandle, RECT taskbarRect, double dpiScale, bool isMainTaskbarSelected, bool isVertical)
-    {
-        if (!SettingsManager.Current.TaskbarVisualizerEnabled)
-            return Rect.Empty;
-
-        // Rotate visualizer 90° on vertical taskbar so it fits the slim width
-        TaskbarVisualizer.LayoutTransform = isVertical ? new System.Windows.Media.RotateTransform(90) : null;
-
-        int taskbarHeight = taskbarRect.Bottom - taskbarRect.Top;
-        int taskbarWidth = taskbarRect.Right - taskbarRect.Left;
-
-        // TaskbarVisualizer.Height (40) is the cross-axis extent for both orientations:
-        //   horizontal: actual height = 40, centered vertically (-1 to match native element alignment)
-        //   vertical:   visual width after rotation = 40, centered horizontally
-        int crossSize = isVertical ? taskbarWidth : taskbarHeight;
-        int crossOffset = isVertical ? 0 : -1; // -1 aligns with native taskbar elements on horizontal
-        int crossPos = (crossSize - (int)(TaskbarVisualizer.Height * dpiScale)) / 2 + crossOffset;
-
-        // TaskbarVisualizer.Width (84) is the primary-axis extent for both orientations:
-        //   horizontal: actual width = 84
-        //   vertical:   visual height after rotation = 84
-        // Position adjacent to the widget along the primary axis
-        double widgetPrimaryStart = isVertical ? Canvas.GetTop(Widget) : Canvas.GetLeft(Widget);
-        int primaryPos;
-
-        switch (SettingsManager.Current.TaskbarVisualizerPosition)
-        {
-            case 0: // before widget (left for horizontal, above for vertical)
-                primaryPos = (int)(widgetPrimaryStart * dpiScale) - (int)(TaskbarVisualizer.Width * dpiScale);
-                break;
-
-            case 1: // after widget (right for horizontal, below for vertical)
-                // Widget.Width holds the logical width; after 90° rotation its visual height = Widget.Width * dpiScale
-                primaryPos = (int)(widgetPrimaryStart * dpiScale) + (int)(Widget.Width * dpiScale);
-                break;
-
-            default:
-                primaryPos = 0;
-                break;
-        }
-
-        // Set visualizer position within canvas
-        // primaryPos → left (horizontal) or top (vertical); crossPos → top (horizontal) or left (vertical)
-        Canvas.SetLeft(TaskbarVisualizer, (isVertical ? crossPos : primaryPos) / dpiScale);
-        Canvas.SetTop(TaskbarVisualizer, (isVertical ? primaryPos : crossPos) / dpiScale);
-
-        // After 90° LayoutTransform the visual bounding rect has swapped dimensions
-        double rectW = isVertical ? TaskbarVisualizer.Height * dpiScale : TaskbarVisualizer.Width * dpiScale;
-        double rectH = isVertical ? TaskbarVisualizer.Width * dpiScale : TaskbarVisualizer.Height * dpiScale;
-        return new Rect(Canvas.GetLeft(TaskbarVisualizer) * dpiScale, Canvas.GetTop(TaskbarVisualizer) * dpiScale, rectW, rectH);
+        TaskbarVisualizer.LayoutTransform = isVertical ? new RotateTransform(90) : Transform.Identity;
+        int crossSize = isVertical ? taskbar.Width : taskbar.Height;
+        int height = (int)(TaskbarVisualizer.Height * dpiScale);
+        int cross = (crossSize - height) / 2 - (isVertical ? 0 : 1);
+        int left = isVertical ? cross : visualizerStart;
+        int top = isVertical ? visualizerStart : cross;
+        Canvas.SetLeft(TaskbarVisualizer, left / dpiScale);
+        Canvas.SetTop(TaskbarVisualizer, top / dpiScale);
+        return (widget, new Rect(left, top, isVertical ? height : space.VisualizerWidth,
+            isVertical ? space.VisualizerWidth : height));
     }
 
     public void UpdateUi(string title, string artist, BitmapImage? icon, GlobalSystemMediaTransportControlsSessionPlaybackStatus? playbackStatus, GlobalSystemMediaTransportControlsSessionPlaybackControls? playbackControls = null, ImageSource? mediaPlayerIcon = null)
@@ -1757,228 +1060,13 @@ on_error:
         Widget.RefreshAppVolumeTooltip();
     }
 
-    /// <summary>
-    /// 取任务栏里某个 XAML 元素的屏幕矩形。**永不阻塞调用线程。**
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// 这套查询必须跨进程进到 explorer 的 XAML 树，慢起来没有上限：开机、解锁、
-    /// 显示器重新协商这些时刻 explorer 的 UI 线程本身就忙，UIA 往返能耗上秒级。
-    /// 早先的写法是 <c>Task.Run</c> + <c>Wait(1000)</c> / <c>Wait(500)</c>——
-    /// 查询在后台跑，**但等待发生在 dispatcher 线程上**。而本窗口是任务栏的
-    /// 跨进程子窗口，我们的线程被堵住时 explorer 发来的同步消息、以及它回查
-    /// 我们这棵子树的 UIA，都只能跟着等 → 整条任务栏点不动、小组件也不再更新。
-    /// 这正是用户报的那个现象。
-    /// </para>
-    /// <para>
-    /// 发起探测和等待结果时都沿用上一轮有效矩形，避免布局在默认位置和实际位置之间跳动。
-    /// 新结果确认元素消失或任务栏更换时丢弃旧值。
-    /// </para>
-    /// </remarks>
-    private (bool, Rect) GetTaskbarXamlElementRect(IntPtr taskbarHandle, ref AutomationElement? elementCache, string elementName)
-    {
-        if (taskbarHandle == IntPtr.Zero)
-            return (false, Rect.Empty);
-
-        // reset if monitor changed
-        if (!IsPositionedForCurrentTarget())
-        {
-            elementCache = null;
-            _lastAppliedElementRects.Remove(elementName);
-        }
-
-        try
-        {
-            if (_pendingAutomationTasks.TryGetValue(elementName, out var pending))
-            {
-                if (!pending.IsCompleted)
-                {
-                    // 卡住的探测必须留痕：以前这种情况会打印 "Timeout querying…"，
-                    // 现在只是「等它做完」，但 UIA 真卡死时不能一声不响。
-                    // 每个元素最多一个在途，所以不会堆积线程；任务栏换掉时缓存整体清空。
-                    if (_lastProbeStarted.TryGetValue(elementName, out var stuckSince) &&
-                        Stopwatch.GetElapsedTime(stuckSince) >= StuckProbeWarnThreshold)
-                    {
-                        Logger.Warn("Taskbar XAML element query is still pending: " + elementName);
-                    }
-
-                    // 有上一轮的结果就先用着：直接返回「拿不到」会让调用方退回无偏移的位置，
-                    // 播放中每帧一来，小组件就在「按 Widgets 按钮偏移」和「x=20」之间来回跳。
-                    if (TryGetCachedElementRect(elementName, out var duringProbe))
-                        return (true, duringProbe);
-
-                    return (false, Rect.Empty);
-                }
-
-                _pendingAutomationTasks.Remove(elementName);
-
-                XamlProbeResult result;
-                try
-                {
-                    result = pending.GetAwaiter().GetResult();
-                }
-                catch (ElementNotAvailableException)
-                {
-                    // element became stale, reset cache
-                    elementCache = null;
-                    _lastAppliedElementRects.Remove(elementName);
-                    Logger.Warn("Taskbar XAML element became stale, resetting cache: " + elementName);
-                    return (false, Rect.Empty);
-                }
-                catch (COMException ex)
-                {
-                    elementCache = null;
-                    _lastAppliedElementRects.Remove(elementName);
-                    Logger.Warn(ex, "COM error retrieving taskbar XAML element Rect: " + elementName);
-                    return (false, Rect.Empty);
-                }
-
-                elementCache = result.Element;
-
-                if (result.ElapsedMs >= SlowAutomationQueryMs)
-                {
-                    // 以前这条是 "Timeout querying…"。不阻塞之后它仍然是有用的信号：
-                    // 查询变慢说明 explorer 那边在忙，接下来大概率还会慢。
-                    Logger.Warn("Taskbar XAML element query was slow: " + elementName);
-                }
-
-                if (!result.Found || result.Rect == Rect.Empty)
-                {
-                    elementCache = null; // widget shown before but most likely disabled now
-                    if (_lastAppliedElementRects.Remove(elementName)) _occupiedSnapshot = null;
-                    return (false, Rect.Empty);
-                }
-
-                if (!_lastAppliedElementRects.TryGetValue(elementName, out var lastApplied) || lastApplied != result.Rect)
-                {
-                    _lastAppliedElementRects[elementName] = result.Rect;
-                    _occupiedSnapshot = null;
-                    ScheduleRepositionAfterProbe();
-                }
-
-                return (true, result.Rect);
-            }
-
-            long probeStarted = Stopwatch.GetTimestamp();
-            if (_lastProbeStarted.TryGetValue(elementName, out var previousProbe) &&
-                Stopwatch.GetElapsedTime(previousProbe, probeStarted) < ProbeCooldown)
-            {
-                // 冷却中：不发新查询，沿用上一轮结果（没有就按拿不到处理）。
-                if (TryGetCachedElementRect(elementName, out var cooled))
-                    return (true, cooled);
-
-                return (false, Rect.Empty);
-            }
-
-            _lastProbeStarted[elementName] = probeStarted;
-            StartElementProbe(taskbarHandle, elementName, elementCache);
-            if (TryGetCachedElementRect(elementName, out var lastKnown))
-                return (true, lastKnown);
-        }
-        catch (Exception ex)
-        {
-            elementCache = null; // reset cache on error
-            _lastAppliedElementRects.Remove(elementName);
-            Logger.Error(ex, "Error retrieving taskbar XAML element Rect: " + elementName);
-        }
-
-        return (false, Rect.Empty);
-    }
-
-    /// <summary>上一次**据以排版过**的矩形。用于探测在途/冷却期间顶替返回值。</summary>
-    private bool TryGetCachedElementRect(string elementName, out Rect rect) =>
-        _lastAppliedElementRects.TryGetValue(elementName, out rect);
-
-    /// <summary>
-    /// 起一次 XAML 探测，**不等结果**。每个元素同时最多一个在途。
-    /// </summary>
-    /// <remarks>
-    /// 找元素与取边界合成一个任务而不是两段：合成之后「冷启动到拿到矩形」只需
-    /// 一次收割，不会像原来那样中间还要再等一轮心跳。
-    /// </remarks>
-    private void StartElementProbe(IntPtr taskbarHandle, string elementName, AutomationElement? knownElement)
-    {
-        long started = Stopwatch.GetTimestamp();
-        _reportedProbeChanges.Remove(elementName);
-
-        _pendingAutomationTasks[elementName] = Task.Run(() =>
-        {
-            AutomationElement? element = knownElement;
-
-            if (element is null)
-            {
-                var root = AutomationElement.FromHandle(taskbarHandle);
-                element = root.FindFirst(
-                    TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.AutomationIdProperty, elementName));
-            }
-
-            if (element is null)
-                return new XamlProbeResult(false, Rect.Empty, null, ElapsedMilliseconds(started));
-
-            return new XamlProbeResult(true, element.Current.BoundingRectangle, element, ElapsedMilliseconds(started));
-        });
-    }
-
-    private static long ElapsedMilliseconds(long startedTimestamp) =>
-        (long)Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds;
-
-    /// <summary>
-    /// 探测拿到**变化过的**矩形之后叫醒一次重排。
-    /// </summary>
-    /// <remarks>
-    /// 这是「事件驱动」替代「同步等待」的落点：以前调用方在 UI 线程上等结果，
-    /// 拿到矩形的代价是锁住线程；现在结果什么时候到、什么时候补一次。
-    /// 不会失控——只有矩形变了才走到这里，而稳态下矩形不变。
-    /// </remarks>
-    private void ScheduleRepositionAfterProbe()
-    {
-        if (_isClosing)
-            return;
-
-        Dispatcher.BeginInvoke(
-            () =>
-            {
-                if (!_isClosing)
-                    UpdatePosition(RepositionReason.WidgetProbe);
-            },
-            DispatcherPriority.Background);
-    }
-
-    /// <summary>
-    /// Attempts to locate the Windows taskbar widgets button and retrieves its bounding rectangle.
-    /// </summary>
-    /// <returns>A tuple where the first value indicates whether the widgets button was found (<see langword="true"/> if found;
-    /// otherwise, <see langword="false"/>), and the second value is the bounding rectangle of the button if found, or
-    /// <see cref="Rect.Empty"/> if not found.</returns>
-    private (bool, Rect) GetTaskbarWidgetRect(IntPtr taskbarHandle)
-    {
-        return GetTaskbarXamlElementRect(taskbarHandle, ref _widgetElement, "WidgetsButton");
-    }
-
-    private (bool, Rect) GetSystemTrayRect(IntPtr taskbarHandle)
-    {
-        return GetTaskbarXamlElementRect(taskbarHandle, ref _trayElement, "SystemTrayIcon");
-    }
-
-    private (bool, Rect) GetTaskbarFrameRect(IntPtr taskbarHandle)
-    {
-        return GetTaskbarXamlElementRect(taskbarHandle, ref _taskbarFrameElement, "TaskbarFrame");
-    }
-
     protected override void OnClosed(EventArgs e)
     {
         _isClosing = true;
         _timer.Stop();
         _autoHide.Cancel();
         Widget.StopPlaybackProgress();
-        _widgetElement = null;
-        _trayElement = null;
-        _taskbarFrameElement = null;
-        _pendingAutomationTasks.Clear();
-        _reportedProbeChanges.Clear();
-        _lastAppliedElementRects.Clear();
-        _lastProbeStarted.Clear();
+        _shell.Reset();
         base.OnClosed(e);
     }
 }
