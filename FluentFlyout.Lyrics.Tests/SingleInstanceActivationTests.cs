@@ -5,6 +5,28 @@ namespace FluentFlyout.Lyrics.Tests;
 
 public class SingleInstanceActivationTests
 {
+    [Fact]
+    public async Task SimultaneousColdLaunchesElectExactlyOneOwnerAndAllowRestart()
+    {
+        string name = "FluentFlyout-test-" + Guid.NewGuid();
+        using var barrier = new Barrier(4);
+        bool Launch()
+        {
+            Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+            using var activation = new SingleInstanceActivation(name);
+            // Hold the mutex until all contenders have finished their non-blocking attempt.
+            Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+            return activation.IsPrimary;
+        }
+
+        var launches = Enumerable.Range(0, barrier.ParticipantCount)
+            .Select(_ => Task.Factory.StartNew(Launch, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        Assert.Single(await Task.WhenAll(launches), primary => primary);
+        using var next = new SingleInstanceActivation(name);
+        Assert.True(next.IsPrimary);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

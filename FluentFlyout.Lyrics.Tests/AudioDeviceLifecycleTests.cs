@@ -15,6 +15,122 @@ namespace FluentFlyout.Lyrics.Tests;
 public sealed class AudioDeviceLifecycleTests
 {
     [Fact]
+    public void TransientSessionEnumerationFailureRecoversWithoutAnotherDeviceChange()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var output = new Output(0.45f, true) { FailedEnumerations = 2 };
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), () => output);
+            using var mixer = new VolumeMixerViewModel(devices);
+            Assert.Equal(1, output.Enumerations);
+            for (int tick = 0; tick < 6; tick++)
+                mixer.OnPollTick(null, EventArgs.Empty);
+            Assert.Equal(3, output.Enumerations);
+            Assert.Equal(0.45f, mixer.MasterVolume);
+            Assert.True(mixer.IsMasterMuted);
+            Assert.Empty(output.Writes);
+            Assert.Equal(0, output.Disposals);
+            return true;
+        });
+    }
+
+    [Fact]
+    public void DisconnectDuringSessionCleanupStillReleasesRemainingHandlesAndRecovers()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var old = new Output(0.7f, false);
+            var next = new Output(0.2f, true);
+            var outputs = new Queue<Output>([old, next]);
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), outputs.Dequeue);
+            using var mixer = new VolumeMixerViewModel(devices);
+            var player = new Output(0.5f, false) { FailOnRelease = true };
+            var other = new Output(0.3f, true);
+            mixer.Sessions.Add(new(player, "A", 11, AudioSessionState.AudioSessionStateActive, null));
+            mixer.Sessions.Add(new(other, "B", 12, AudioSessionState.AudioSessionStateActive, null));
+            old.Disconnected = true;
+            mixer.OnPollTick(null, EventArgs.Empty);
+            Assert.Empty(mixer.Sessions);
+            Assert.Equal(1, player.Disposals);
+            Assert.Equal(1, other.Disposals);
+            Assert.Equal(1, old.Disposals);
+            Assert.Empty(mixer.DeviceName);
+            mixer.OnPollTick(null, EventArgs.Empty);
+            Assert.Equal(0.2f, mixer.MasterVolume);
+            Assert.True(mixer.IsMasterMuted);
+            Assert.Empty(next.Writes);
+            return true;
+        });
+    }
+
+    [Fact]
+    public void LateSliderCallbacksCannotWriteToAnExpiredPlayer()
+    {
+        var output = new Output(0.3f, false);
+        using var session = new AudioSessionModel(output, "A", 11, AudioSessionState.AudioSessionStateActive, null);
+        output.Disconnected = true;
+        session.AdjustVolume(0.05f);
+        Assert.Equal(AudioSessionState.AudioSessionStateExpired, session.State);
+        output.Disconnected = false;
+        session.Volume = 0.8f;
+        session.IsMuted = true;
+        session.SyncFromDevice();
+        Assert.Empty(output.Writes);
+        Assert.Equal(0.3f, output.Volume);
+        Assert.False(output.Mute);
+    }
+
+    [Fact]
+    public async Task ExternalMonitorRetriesAThrowingOpenAndAnInvalidEndpointWithoutAnotherNotification()
+    {
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var broken = new Output(0.1f, false) { Disconnected = true };
+        var replacement = new Output(0.5f, true);
+        int attempts = 0, notifications = 0;
+        IAudioOutput Open()
+        {
+            switch (++attempts)
+            {
+                case 1: throw new COMException();
+                case 2: return broken;
+                default:
+                    ready.TrySetResult();
+                    return replacement;
+            }
+        }
+        var devices = WpfStaHost.Invoke(() => new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), Open));
+        var observer = WpfStaHost.Invoke(() =>
+        {
+            var monitor = new ExternalVolumeMonitor(500, devices, _ => false);
+            monitor.ExternalVolumeChanged += (_, _) => notifications++;
+            return monitor;
+        });
+        try
+        {
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            WpfStaHost.Invoke(() =>
+            {
+                Assert.Equal(3, attempts);
+                Assert.Equal(1, broken.Disposals);
+                Assert.False(broken.Subscribed);
+                Assert.True(replacement.Subscribed);
+                replacement.Notify(0.5f, true);
+                replacement.Notify(0.5f, false);
+                Drain();
+                Assert.Equal(1, notifications);
+                Assert.Empty(replacement.Writes);
+                return true;
+            });
+        }
+        finally
+        {
+            WpfStaHost.Invoke(() => { observer.Dispose(); devices.Dispose(); return true; });
+        }
+        Assert.False(replacement.Subscribed);
+        Assert.Equal(1, replacement.Disposals);
+    }
+
+    [Fact]
     public void WheelAdjustmentsUseTheActualEndpointAndSessionVolumeBetweenPolls()
     {
         WpfStaHost.Invoke(() =>
@@ -231,8 +347,20 @@ public sealed class AudioDeviceLifecycleTests
         public bool Disconnected { get; set; }
         public bool Subscribed => VolumeNotification != null;
         public event AudioEndpointVolumeNotificationDelegate? VolumeNotification;
-        public SessionCollection? RefreshSessions() => null;
-        public void Dispose() => Disposals++;
+        public bool FailOnRelease { get; init; }
+        public int FailedEnumerations { get; init; }
+        public int Enumerations { get; private set; }
+        public SessionCollection? RefreshSessions()
+        {
+            if (++Enumerations <= FailedEnumerations) throw new COMException();
+            return null;
+        }
+
+        public void Dispose()
+        {
+            Disposals++;
+            if (FailOnRelease) throw new COMException();
+        }
 
         public void Notify(float value, bool muted) =>
             VolumeNotification?.Invoke(new AudioVolumeNotificationData(Guid.Empty, muted, value, [value], Guid.Empty));
