@@ -106,20 +106,4 @@ public partial class HomePage : Page
             Logger.Error(ex, "Failed to open logs folder");
         }
     }
-
-    private void ReportBug_Click(object sender, System.Windows.RoutedEventArgs e)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "https://github.com/unchihugo/FluentFlyout/issues/new/choose",
-                UseShellExecute = true
-            });
-        }
-        catch (Exception ex)
-        {
-            Logger.Error(ex, "Failed to open bug report page");
-        }
-    }
 }

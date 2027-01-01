@@ -4,6 +4,7 @@
       xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
       xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+      xmlns:services="clr-namespace:FluentFlyoutWPF.Classes.Services"
       xmlns:viewModels="clr-namespace:FluentFlyoutWPF.ViewModels"
       xmlns:fluentflyoutcontrols="clr-namespace:FluentFlyout.Controls"
       mc:Ignorable="d"
@@ -279,7 +280,7 @@
                 </StackPanel>
             </ui:Button>
 
-            <ui:Button x:Name="ReportBugButton" Tag="Indexable" Appearance="Transparent" Padding="16,4,16,0" Height="56" BorderBrush="Transparent" Margin="0,0,8,0" Click="ReportBug_Click">
+            <ui:Button x:Name="ReportBugButton" Tag="Indexable" Appearance="Transparent" Padding="16,4,16,0" Height="56" BorderBrush="Transparent" Margin="0,0,8,0" Command="{x:Static services:ProjectLinks.Open}" CommandParameter="{x:Static services:ProjectLinks.ReportBug}">
                 <StackPanel Orientation="Horizontal">
                     <StackPanel Orientation="Vertical" VerticalAlignment="Center">
                         <ui:SymbolIcon Symbol="Bug20" FontSize="18" Filled="False" />
@@ -357,7 +358,7 @@
                 <StackPanel Orientation="Vertical" VerticalAlignment="Center">
                     <TextBlock Text="{DynamicResource EnjoyingAppText}" HorizontalAlignment="Center" FontSize="12" Opacity="0.5" VerticalAlignment="Center" Margin="4,0,12,0" />
                 </StackPanel>
-                <ui:Anchor Appearance="Transparent" Content="{DynamicResource GitHubRepoLink}" Icon="{ui:SymbolIcon Open24}" NavigateUri="https://github.com/unchihugo/FluentFlyout" />
+                <ui:Anchor Appearance="Transparent" Content="{DynamicResource GitHubRepoLink}" Icon="{ui:SymbolIcon Open24}" x:Name="RepositoryLink" ToolTip="{x:Static services:ProjectLinks.RepositoryName}" NavigateUri="{x:Static services:ProjectLinks.Repository}" />
             </StackPanel>
         </DockPanel>
     </StackPanel>

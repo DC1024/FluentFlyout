@@ -204,7 +204,7 @@ jobs:
           dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
             --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --media-flyout --minimized 2>&1 | Tee-Object -Variable flyoutLog
           if ($LASTEXITCODE -ne 0) {
-            $detail = ($flyoutLog | Select-Object -Last 20) -join ' '
+            $detail = ($flyoutLog | Select-Object -First 32) -join ' '
             Write-Output "::error title=WPF media flyout::$($detail.Replace('%', '%25'))"
             exit 1
           }

@@ -237,6 +237,7 @@
     <system:String x:Key="EnjoyingAppText" xml:space="preserve">از برنامه لذت می‌برید؟ در GitHub به آن ستاره بدهید،
 یا در Microsoft Store برایش نقد بنویسید!</system:String>
     <system:String x:Key="GitHubRepoLink">مخزن GitHub</system:String>
+    <system:String x:Key="UpstreamProjects">پروژه‌های بالادستی</system:String>
     <system:String x:Key="SponsorMeLink">حمایت مالی از من</system:String>
     <system:String x:Key="BuyMeCoffeeLink">برایم یک قهوه بخرید</system:String>
     <system:String x:Key="CloseButton">بستن</system:String>

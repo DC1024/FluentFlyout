@@ -731,24 +731,6 @@ public partial class MainWindow : MicaWindow
         UpdateTaskbarPlaybackProgress(activeSession, playbackInfo);
     }
 
-    public void reportBug(object? sender, EventArgs e)
-    {
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = "https://github.com/unchihugo/FluentFlyout/issues/new/choose",
-            UseShellExecute = true
-        });
-    }
-
-    private void openRepository(object? sender, EventArgs e)
-    {
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = "https://github.com/unchihugo/FluentFlyout",
-            UseShellExecute = true
-        });
-    }
-
     public void openLogsFolder(object? sender, EventArgs e)
     {
         try

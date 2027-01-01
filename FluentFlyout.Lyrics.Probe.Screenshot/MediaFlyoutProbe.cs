@@ -4,10 +4,13 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF;
+using FluentFlyoutWPF.Classes.Services;
+using FluentFlyoutWPF.Pages;
 using Windows.Media;
 using MediaPlayer = Windows.Media.Playback.MediaPlayer;
 
@@ -20,6 +23,8 @@ internal static class MediaFlyoutProbe
     {
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
             throw new InvalidOperationException("The flyout test requires a disposable GitHub-hosted runner.");
+        // Resolve the packaged application's relative icon and dictionary URIs in this host.
+        Application.ResourceAssembly = typeof(App).Assembly;
         var app = new App();
         app.InitializeComponent();
         app.Dispatcher.InvokeAsync(() => VerifyAsync(app));
@@ -33,6 +38,7 @@ internal static class MediaFlyoutProbe
             await UntilAsync(() => app.MainWindow is MainWindow { taskbarWindow: not null, mediaManager.IsStarted: true },
                 "initialize the media window");
             var window = (MainWindow)app.MainWindow;
+            VerifyLinks(window);
             var settings = SettingsManager.Current;
             settings.MediaFlyoutAlwaysDisplay = true;
             settings.PlayerInfoEnabled = true;
@@ -59,7 +65,9 @@ internal static class MediaFlyoutProbe
                     throw new InvalidOperationException($"Missing close button for {title}.");
                 button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 await UntilAsync(() => !window.IsVisible, "close " + title + " without a session");
-                if (window.BackgroundImageStyle1.Source != null || window.BackgroundImageStyle2.Source != null ||
+                if (window.SongTitle.Text != window.FindResource("MediaFlyoutNoMedia") as string ||
+                    window.SongImagePlaceholder.Visibility != Visibility.Visible || window.ControlPlayPause.IsEnabled ||
+                    window.BackgroundImageStyle1.Source != null || window.BackgroundImageStyle2.Source != null ||
                     window.BackgroundImageStyle3.Source != null || window.MediaId.Text.Length != 0 ||
                     window.MediaIdIcon.Source != null || window.SongImage.ImageSource != null || window.Seekbar.IsEnabled)
                     throw new InvalidOperationException("Stale artwork, player or seek target after session loss.");
@@ -72,6 +80,23 @@ internal static class MediaFlyoutProbe
             Console.Error.WriteLine(ex);
             app.Shutdown(1);
         }
+    }
+
+    private static void VerifyLinks(MainWindow window)
+    {
+        static bool Matches(ICommandSource source, string destination) =>
+            ReferenceEquals(source.Command, ProjectLinks.Open) &&
+            Equals(source.CommandParameter, destination) && ProjectLinks.Open.CanExecute(destination);
+
+        var home = new HomePage();
+        var about = new AboutPage();
+        if (!Matches(window.NotifyIconReportBug, ProjectLinks.ReportBug) ||
+            !Matches(window.NotifyIconRepository, ProjectLinks.Repository) ||
+            !Matches(home.ReportBugButton, ProjectLinks.ReportBug) ||
+            home.RepositoryLink.NavigateUri != ProjectLinks.Repository ||
+            about.RepositoryLink.NavigateUri != ProjectLinks.Repository)
+            throw new InvalidOperationException("Unexpected project link in the tray menu or settings.");
+        Console.WriteLine("::notice::Home, about and tray repository and issue links OK");
     }
 
     private static async Task UntilAsync(Func<bool> condition, string action)

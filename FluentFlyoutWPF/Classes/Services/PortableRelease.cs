@@ -8,9 +8,8 @@ namespace FluentFlyoutWPF.Classes.Services;
 
 public sealed record PortableRelease(string Tag, string Title, string Notes, DateTimeOffset Published)
 {
-    private const string Repository = "https://github.com/DC1024/FluentFlyout";
-    public const string ChangelogUrl = Repository + "/blob/master/CHANGELOG.md";
-    public const string ReleasesUrl = Repository + "/releases";
+    public const string ChangelogUrl = ProjectLinks.Repository + "/blob/master/CHANGELOG.md";
+    public const string ReleasesUrl = ProjectLinks.Repository + "/releases";
     public string Url => ReleasesUrl + "/tag/" + Uri.EscapeDataString(Tag);
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
 
@@ -39,7 +38,7 @@ public sealed record PortableRelease(string Tag, string Title, string Notes, Dat
 
     internal static async Task<PortableRelease?> LatestAsync(CancellationToken cancellationToken = default)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/DC1024/FluentFlyout/releases/latest");
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{ProjectLinks.RepositoryName}/releases/latest");
         request.Headers.UserAgent.ParseAdd("FluentFlyoutLyrics/" + CurrentVersion.TrimStart('v'));
         using var response = await Client.SendAsync(request, cancellationToken);
         return await ReadResponseAsync(response, cancellationToken);

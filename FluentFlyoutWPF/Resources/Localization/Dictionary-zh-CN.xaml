@@ -87,6 +87,7 @@
     <system:String x:Key="AnimationEasingStyleDescription">（默认：二次曲线）</system:String>
     <system:String x:Key="DisableOnFullscreenDescription">防止浮窗弹出导致全屏的 DirectX 游戏最小化</system:String>
     <system:String x:Key="GitHubRepoLink">GitHub 仓库</system:String>
+    <system:String x:Key="UpstreamProjects">上游项目</system:String>
     <system:String x:Key="CloseButton">关闭此窗口</system:String>
     <system:String x:Key="AppLanguageTitle">应用语言</system:String>
     <system:String x:Key="AppLanguageDescription" xml:space="preserve">如果你使用的语言未在此处列出或翻译不完整，则默认以英文显示。
