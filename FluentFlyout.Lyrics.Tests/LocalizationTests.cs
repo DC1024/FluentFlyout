@@ -31,6 +31,36 @@ public sealed class LocalizationTests
         Assert.Equal(expected, LocalizationManager.GetFlowDirection(language));
 
     [Fact]
+    public void UnchangedTrackIsRemeasuredWhenTheLanguageFontChanges()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var original = SettingsManager.Current;
+            try
+            {
+                SettingsManager.Current = new()
+                {
+                    FontFamily = "Consolas",
+                    TaskbarWidgetFixedWidth = false,
+                    TaskbarWidgetAnimated = false,
+                    TaskbarWidgetControlsEnabled = false,
+                    TaskbarWidgetBackgroundBlur = false
+                };
+                var widget = new TaskbarWidgetControl();
+                widget.UpdateUi("iiiiiiiiiiiiiiiiii", "", null, null);
+                var wide = widget.CalculateSize(1.0, 420).logicalWidth;
+                SettingsManager.Current.FontFamily = "Arial";
+                var narrow = widget.CalculateSize(1.0, 420).logicalWidth;
+                Assert.True(narrow < wide, $"Expected a narrower title, got {narrow} after {wide}.");
+                SettingsManager.Current.FontFamily = "Consolas";
+                Assert.Equal(wide, widget.CalculateSize(1.0, 420).logicalWidth);
+            }
+            finally { SettingsManager.Current = original; }
+            return true;
+        });
+    }
+
+    [Fact]
     public void LiveSwitchesReplaceOnlyTheActiveDictionaryAndPreservePhysicalCoverDirection()
     {
         WpfStaHost.Invoke(() =>
@@ -71,6 +101,12 @@ public sealed class LocalizationTests
                         Assert.Equal(FlowDirection.LeftToRight, cover.FlowDirection);
                         Assert.True(LocalizationManager.maxLength > 0);
                     }
+                    // A three-letter Windows language must not load the first two letters' dictionary.
+                    CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("fil-PH");
+                    SettingsManager.Current.AppLanguage = "system";
+                    LocalizationManager.ApplyLocalization();
+                    Assert.Equal(english["HomeTitle"], home.Text);
+                    Assert.Equal(count, dictionaries.Count);
                 }
                 finally { host.Close(); }
             }

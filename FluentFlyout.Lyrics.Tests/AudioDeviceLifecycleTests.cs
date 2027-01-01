@@ -39,6 +39,22 @@ public sealed class AudioDeviceLifecycleTests
     }
 
     [Fact]
+    public void ExpiredPlayerAndInvalidDeltasNeverWriteAnAudioLevel()
+    {
+        var player = new Output(0.4f, false);
+        using var session = new AudioSessionModel(player, "Player", 10, AudioSessionState.AudioSessionStateActive, null);
+        session.AdjustVolume(float.NaN);
+        session.AdjustVolume(float.PositiveInfinity);
+        session.AdjustVolume(0f);
+        Assert.Empty(player.Writes);
+        player.Disconnected = true;
+        session.AdjustVolume(0.05f);
+        Assert.Equal(AudioSessionState.AudioSessionStateExpired, session.State);
+        Assert.Equal(0.4f, session.Volume);
+        Assert.Empty(player.Writes);
+    }
+
+    [Fact]
     public void MissingPlayerOrDisconnectedDeviceCannotRedirectAWheelStep()
     {
         WpfStaHost.Invoke(() =>

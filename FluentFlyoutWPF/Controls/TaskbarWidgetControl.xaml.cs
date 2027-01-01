@@ -94,6 +94,7 @@ public partial class TaskbarWidgetControl : UserControl
     // Cached width calculations
     private string _cachedTitleText = string.Empty;
     private string _cachedArtistText = string.Empty;
+    private (string? Family, FlowDirection Direction) _measuredTypography;
     private double _cachedTitleWidth = 0;
     private double _cachedArtistWidth = 0;
     private double _cachedTextContainerWidth = -1;
@@ -974,19 +975,28 @@ public partial class TaskbarWidgetControl : UserControl
     {
         double coverImageMargin = _isSmallTaskbar ? SmallCoverImageMargin : DefaultCoverImageMargin;
 
-        // calculate widget width - use cached values if text hasn't changed
+        // A language switch can change the typeface or direction mid-track.
+        var settings = SettingsManager.Current;
+        var typography = (settings.FontFamily, settings.FlowDirection);
+        bool typographyChanged = typography != _measuredTypography;
+        if (typographyChanged)
+        {
+            bool hadMeasurement = _measuredTypography.Family != null;
+            _measuredTypography = typography;
+            if (hadMeasurement) RefreshLyricsMetrics();
+        }
         string currentTitle = _actualTitle;
         string currentArtist = _actualArtist;
 
         bool textChanged = false;
 
-        if (!string.Equals(currentTitle, _cachedTitleText, StringComparison.Ordinal))
+        if (typographyChanged || !string.Equals(currentTitle, _cachedTitleText, StringComparison.Ordinal))
         {
             _cachedTitleWidth = Math.Round(StringWidth.GetStringWidth(currentTitle, 400), 2);
             _cachedTitleText = currentTitle;
             textChanged = true;
         }
-        if (!string.Equals(currentArtist, _cachedArtistText, StringComparison.Ordinal))
+        if (typographyChanged || !string.Equals(currentArtist, _cachedArtistText, StringComparison.Ordinal))
         {
             _cachedArtistWidth = Math.Round(StringWidth.GetStringWidth(currentArtist, 400), 2);
             _cachedArtistText = currentArtist;
