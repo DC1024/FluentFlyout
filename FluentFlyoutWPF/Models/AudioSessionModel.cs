@@ -3,15 +3,19 @@
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using FluentFlyoutWPF.Classes;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
+using System.Runtime.InteropServices;
 using System.Windows.Media;
 
 namespace FluentFlyoutWPF.Models;
 
-public partial class AudioSessionModel : ObservableObject
+public partial class AudioSessionModel : ObservableObject, IDisposable
 {
-    private readonly AudioSessionControl _sessionControl;
+    private readonly IAudioVolume _control;
+    private bool _syncing;
+    private bool _disposed;
 
     [ObservableProperty]
     public partial string DisplayName { get; set; }
@@ -37,34 +41,40 @@ public partial class AudioSessionModel : ObservableObject
     public event EventHandler? VolumeChanged;
 
     public AudioSessionModel(AudioSessionControl sessionControl, string displayName, int processId, AudioSessionState sessionState, ImageSource? icon)
+        : this(new SessionVolume(sessionControl), displayName, processId, sessionState, icon) { }
+
+    internal AudioSessionModel(IAudioVolume control, string displayName, int processId, AudioSessionState sessionState, ImageSource? icon)
     {
-        _sessionControl = sessionControl;
+        _control = control;
         DisplayName = displayName;
         ProcessId = processId;
         State = sessionState;
         Icon = icon;
-        Volume = _sessionControl.SimpleAudioVolume.Volume;
-        IsMuted = _sessionControl.SimpleAudioVolume.Mute;
+        SyncFromDevice();
     }
 
     partial void OnVolumeChanged(float value)
     {
-        _sessionControl.SimpleAudioVolume.Volume = Math.Clamp(value, 0f, 1f);
-        if (Volume == 0f)
+        if (_disposed || _syncing) return;
+        try
         {
-            IsMuted = true;
+            _control.Volume = Math.Clamp(value, 0f, 1f);
+            IsMuted = value <= 0f;
         }
-        else
+        catch (COMException)
         {
-            IsMuted = false;
+            // An app can close between a slider change and the next mixer poll.
+            State = AudioSessionState.AudioSessionStateExpired;
         }
-
-        VolumeChanged?.Invoke(this, EventArgs.Empty);
+        if (State != AudioSessionState.AudioSessionStateExpired)
+            VolumeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     partial void OnIsMutedChanged(bool value)
     {
-        _sessionControl.SimpleAudioVolume.Mute = value;
+        if (_disposed || _syncing) return;
+        try { _control.Mute = value; }
+        catch (COMException) { State = AudioSessionState.AudioSessionStateExpired; }
     }
 
     public void AdjustVolume(float delta)
@@ -80,13 +90,28 @@ public partial class AudioSessionModel : ObservableObject
     /// </summary>
     public void SyncFromDevice()
     {
-        var vol = _sessionControl.SimpleAudioVolume.Volume;
-        var mute = _sessionControl.SimpleAudioVolume.Mute;
-
-        if (MathF.Abs(Volume - vol) > 0.001f)
-            Volume = vol;
-
-        if (IsMuted != mute)
+        if (_disposed) return;
+        var volume = _control.Volume;
+        var mute = _control.Mute;
+        var changed = MathF.Abs(Volume - volume) > 0.001f;
+        _syncing = true;
+        try
+        {
+            if (changed) Volume = volume;
             IsMuted = mute;
+        }
+        finally
+        {
+            _syncing = false;
+        }
+        if (changed) VolumeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _control.Dispose();
+        GC.SuppressFinalize(this);
     }
 }

@@ -47,7 +47,6 @@ namespace FluentFlyoutWPF.Classes
         private System.Timers.Timer? _captureWatchdog;
         private DateTime _lastDataAvailableUtc = DateTime.MinValue;
         private CancellationTokenSource? _restart;
-        private string? _deviceId; // track current device ID for restart logic
 
         private readonly struct BarGeometry
         {
@@ -70,20 +69,20 @@ namespace FluentFlyoutWPF.Classes
 
         public WriteableBitmap Bitmap { get; }
 
-        public Visualizer() : this(null)
+        public Visualizer() : this(null, AudioDeviceMonitor.Instance)
         {
-            _monitor = AudioDeviceMonitor.Instance;
-            _monitor.DefaultDeviceChanged += OnDefaultDeviceChanged;
             TryRegisterSystemEvents();
         }
 
-        internal Visualizer(Func<IWaveIn?>? openCapture)
+        internal Visualizer(Func<IWaveIn?>? openCapture, AudioDeviceMonitor? monitor = null)
         {
             _openCapture = openCapture ?? OpenLoopbackCapture;
             Bitmap = Application.Current.Dispatcher.Invoke(() =>
                 new WriteableBitmap(ImageWidth, ImageHeight, 96, 96, PixelFormats.Bgra32, null));
             _fftBuffer = new Complex[_fftLength];
             ResizeBarList(SettingsManager.Current.TaskbarVisualizerBarCount);
+            _monitor = monitor;
+            if (_monitor != null) _monitor.DefaultDeviceChanged += OnDefaultDeviceChanged;
         }
 
         private void TryRegisterSystemEvents()
@@ -139,8 +138,6 @@ namespace FluentFlyoutWPF.Classes
 
         private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e)
         {
-            _deviceId = e.DeviceId;
-
             // Even if capture isn't currently running (e.g. restart attempt failed while the device was reconfiguring),
             // we still want to try restarting as soon as Windows reports a usable default endpoint again.
             if (!SettingsManager.Current.TaskbarVisualizerEnabled)
@@ -181,7 +178,12 @@ namespace FluentFlyoutWPF.Classes
                         if (request.IsCancellationRequested || !SettingsManager.Current.TaskbarVisualizerEnabled)
                             return;
                         StartCapture();
-                        if (_capture is not null) return;
+                        if (_capture is not null)
+                        {
+                            // Allow a new device event as soon as the capture is live.
+                            if (_restart == request) _restart = null;
+                            return;
+                        }
                     }
                 }
             }
@@ -215,11 +217,8 @@ namespace FluentFlyoutWPF.Classes
 
         private IWaveIn? OpenLoopbackCapture()
         {
-            var devices = AudioDeviceMonitor.Instance;
-            var deviceId = _deviceId;
-            _renderDevice = string.IsNullOrWhiteSpace(deviceId)
-                ? devices.GetDefaultRenderDevice()
-                : devices.GetDeviceById(deviceId) ?? devices.GetDefaultRenderDevice();
+            // A queued ID can refer to an endpoint that is still active but no longer default.
+            _renderDevice = AudioDeviceMonitor.Instance.GetDefaultRenderDevice();
             return _renderDevice is null ? null : new WasapiLoopbackCapture(_renderDevice);
         }
 

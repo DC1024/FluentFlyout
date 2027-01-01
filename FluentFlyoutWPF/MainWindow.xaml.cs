@@ -46,6 +46,7 @@ public partial class MainWindow : MicaWindow
 
     private CancellationTokenSource cts; // to close the flyout after a certain time
     private long _lastFlyoutTime = 0;
+    private readonly MediaKeyFilter _mediaKeys = new();
 
     public readonly WindowsMediaController.MediaManager mediaManager = new();
 
@@ -1004,27 +1005,8 @@ public partial class MainWindow : MicaWindow
 
             if (SettingsManager.Current.MediaVolumeFlyoutKeyboardHookEnabled)
             {
-                bool mediaKeysPressed = vkCode == VK_MEDIA_PLAY_PAUSE
-                    || vkCode == VK_MEDIA_NEXT_TRACK
-                    || vkCode == VK_MEDIA_PREV_TRACK
-                    || vkCode == VK_MEDIA_STOP;
-                bool volumeKeysPressed = vkCode == VK_VOLUME_MUTE
-                    || vkCode == VK_VOLUME_DOWN
-                    || vkCode == VK_VOLUME_UP;
-
-                if (mediaKeysPressed || volumeKeysPressed)
-                {
-                    bool result = false;
-                    if (mediaKeysPressed || (!SettingsManager.Current.MediaFlyoutVolumeKeysExcluded && volumeKeysPressed))
-                        result = TryShowMediaFlyoutDebounced();
-
-                    ShowVolumeFlyout();
-
-                    if (!result)
-                    {
-                        return CallNextHookEx(_hookId, nCode, wParam, lParam);
-                    }
-                }
+                int command = MediaKeyFilter.KeyboardCommand(vkCode, isKeyDown);
+                if (command != 0) ShowKeyFlyouts(MediaKeySource.Keyboard, command);
             }
 
             if (SettingsManager.Current.LockKeysEnabled
@@ -1061,6 +1043,17 @@ public partial class MainWindow : MicaWindow
             lockWindow ??= new LockWindow();
             lockWindow.ShowLockFlyout(key, isOn);
         });
+
+    private bool ShowKeyFlyouts(MediaKeySource source, int command)
+    {
+        if (IsShuttingDown || !_mediaKeys.Accept(source, command, Environment.TickCount64))
+            return false;
+
+        bool volume = source == MediaKeySource.ExternalVolume || MediaKeyFilter.IsVolume(command);
+        bool shown = (!volume || !SettingsManager.Current.MediaFlyoutVolumeKeysExcluded) && TryShowMediaFlyoutDebounced();
+        ShowVolumeFlyout();
+        return volume || shown;
+    }
 
     // show the media flyout with debounce
     private bool TryShowMediaFlyoutDebounced()
@@ -1559,8 +1552,9 @@ public partial class MainWindow : MicaWindow
             if (taskbarWindow?.IsLoaded == true)
                 taskbarWindow.Close();
 
-            if (volumeMixerWindow?.IsLoaded == true)
-                volumeMixerWindow.Close();
+            // Its view model starts polling before the flyout is first shown.
+            volumeMixerWindow?.Close();
+            AudioDeviceMonitor.Shutdown();
 
             // 歌词服务必须先于 NLog 关闭释放：它的 Dispose 链里
             // 有若干 Logger.Debug 调用（帧泵异常、缓存落盘失败等），
@@ -1767,48 +1761,8 @@ public partial class MainWindow : MicaWindow
             int cmd = highWord & 0x0FFF;
             int device = highWord & 0xF000;
 
-            bool isMediaCommand = cmd switch
-            {
-                APPCOMMAND_MEDIA_PLAY_PAUSE => true,
-                APPCOMMAND_MEDIA_NEXTTRACK => true,
-                APPCOMMAND_MEDIA_PREVIOUSTRACK => true,
-                APPCOMMAND_MEDIA_STOP => true,
-                _ => false
-            };
-
-            bool isVolumeCommand = cmd switch
-            {
-                APPCOMMAND_VOLUME_MUTE => true,
-                APPCOMMAND_VOLUME_DOWN => true,
-                APPCOMMAND_VOLUME_UP => true,
-                _ => false
-            };
-
-            if (!isMediaCommand && !isVolumeCommand)
-                return 0;
-
-            bool isKeyCommand = device == FAPPCOMMAND_KEY;
-            bool isHeadsetCommand = device == FAPPCOMMAND_OEM;
-
-            if (!isKeyCommand && !isHeadsetCommand)
-                return 0;
-
-            bool result = false;
-
-            if (isMediaCommand || isVolumeCommand)
-            {
-                if (isMediaCommand || (!SettingsManager.Current.MediaFlyoutVolumeKeysExcluded && isVolumeCommand))
-                    result = TryShowMediaFlyoutDebounced();
-
-                ShowVolumeFlyout();
-            }
-
-            if (!result && !isVolumeCommand)
-            {
-                return 0;
-            }
-
-            handled = true;
+            if (device is FAPPCOMMAND_KEY or FAPPCOMMAND_OEM)
+                handled = ShowKeyFlyouts(MediaKeySource.Shell, cmd);
         }
         else if (msg == WM_TASKBARCREATED)
         {
