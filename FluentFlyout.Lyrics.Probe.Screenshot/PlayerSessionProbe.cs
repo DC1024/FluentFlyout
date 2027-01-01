@@ -1,6 +1,8 @@
 // Copyright (c) 2027 The FluentFlyout Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
+using System.IO;
 using FluentFlyout.Lyrics.Adapter;
 using FluentFlyout.Lyrics.Models;
 using Windows.Media;
@@ -9,68 +11,103 @@ using WindowsMediaController;
 
 namespace FluentFlyout.Lyrics.Probe.Screenshot;
 
-/// <summary>Publish synthetic metadata through the OS media broker. No files, audio or network.</summary>
+/// <summary>Two Windows players publish synthetic metadata through the OS media broker.
+/// The packaged adapter reads both sessions without files, audio or network access.</summary>
 internal static class PlayerSessionProbe
 {
-    internal static async Task RunAsync()
+    private static readonly TimeSpan Duration = TimeSpan.FromMinutes(3);
+
+    private static void Publish(MediaPlayer player, string marker, string title, int seconds, MediaPlaybackStatus status)
     {
-        string marker = $"FluentFlyout-{Guid.NewGuid():N}";
-        var manager = new MediaManager();
-        await manager.StartAsync();
-        using var player = new MediaPlayer();
         player.CommandManager.IsEnabled = false;
         var transport = player.SystemMediaTransportControls;
         transport.IsPlayEnabled = true;
         transport.IsPauseEnabled = true;
         transport.IsEnabled = true;
+        var display = transport.DisplayUpdater;
+        display.Type = MediaPlaybackType.Music;
+        display.MusicProperties.Title = title;
+        display.MusicProperties.Artist = marker;
+        display.Update();
+        transport.UpdateTimelineProperties(new SystemMediaTransportControlsTimelineProperties
+        {
+            EndTime = Duration,
+            MaxSeekTime = Duration,
+            Position = TimeSpan.FromSeconds(seconds)
+        });
+        transport.PlaybackStatus = status;
+    }
+
+    internal static void RunPeer(string marker)
+    {
+        using var player = new MediaPlayer();
+        Publish(player, marker, "Fixture B", 21, MediaPlaybackStatus.Playing);
+        // EOF also terminates the fixture if the parent exits unexpectedly.
+        Console.ReadLine();
+    }
+
+    internal static async Task RunAsync(string probeDirectory)
+    {
+        string marker = $"FluentFlyout-{Guid.NewGuid():N}";
+        var manager = new MediaManager();
+        await manager.StartAsync();
+        using var player = new MediaPlayer();
+        MediaManager.MediaSession? selected = null;
+        var provider = new FluentFlyoutMusicSessionProvider(() => selected);
+
+        async Task<PlaybackSnapshot> ReadAsync(string title, int seconds, bool playing)
+        {
+            var timer = Stopwatch.StartNew();
+            do
+            {
+                foreach (var session in manager.CurrentMediaSessions.Values.ToArray())
+                {
+                    selected = session;
+                    var snapshot = await provider.GetCurrentAsync();
+                    if (snapshot.Track is { } track && track.Artist == marker && track.Title == title &&
+                        track.Duration == Duration && snapshot.RawPosition == TimeSpan.FromSeconds(seconds) &&
+                        snapshot.CanSeek && snapshot.IsPlaying == playing)
+                        return snapshot;
+                }
+                await Task.Delay(100);
+            } while (timer.Elapsed < TimeSpan.FromSeconds(12));
+            throw new InvalidOperationException($"SMTC did not publish {title} at {seconds}s. Sessions={manager.CurrentMediaSessions.Count}.");
+        }
+
+        Publish(player, marker, "Fixture A", 3, MediaPlaybackStatus.Paused);
+        var first = await ReadAsync("Fixture A", 3, false);
+        Publish(player, marker, "Fixture B", 8, MediaPlaybackStatus.Paused);
+        var next = await ReadAsync("Fixture B", 8, false);
+        // SMTC provides a session-based Id. Official SongId is optional.
+        if (first.Track!.Id == next.Track!.Id || first.Track.SourceApp != next.Track.SourceApp)
+            throw new InvalidOperationException("Track change on the same player was not recognized.");
+
+        // Launch the built apphost separately from the dotnet-hosted reader so
+        // the same title and artist are visible under two application IDs.
+        using var peer = Process.Start(new ProcessStartInfo(Path.Combine(probeDirectory, "Probe.Screenshot.exe"))
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            ArgumentList = { "--publish-fixture", marker }
+        }) ?? throw new InvalidOperationException("Could not start the second player.");
         try
         {
-            MediaManager.MediaSession? selected = null;
-            var provider = new FluentFlyoutMusicSessionProvider(() => selected);
-
-            async Task<PlaybackSnapshot> ReadAsync(string title, int seconds)
-            {
-                var display = transport.DisplayUpdater;
-                display.Type = MediaPlaybackType.Music;
-                display.MusicProperties.Title = title;
-                display.MusicProperties.Artist = marker;
-                display.Update();
-                transport.UpdateTimelineProperties(new SystemMediaTransportControlsTimelineProperties
-                {
-                    EndTime = TimeSpan.FromMinutes(3),
-                    MaxSeekTime = TimeSpan.FromMinutes(3),
-                    Position = TimeSpan.FromSeconds(seconds)
-                });
-                transport.PlaybackStatus = MediaPlaybackStatus.Paused;
-
-                var deadline = DateTime.UtcNow.AddSeconds(12);
-                do
-                {
-                    foreach (var session in manager.CurrentMediaSessions.Values.ToArray())
-                    {
-                        selected = session;
-                        var snapshot = await provider.GetCurrentAsync();
-                        if (snapshot.Track is { } track && track.Artist == marker && track.Title == title &&
-                            track.Duration == TimeSpan.FromMinutes(3) && snapshot.RawPosition == TimeSpan.FromSeconds(seconds))
-                            return snapshot;
-                    }
-                    await Task.Delay(100);
-                } while (DateTime.UtcNow < deadline);
-                throw new InvalidOperationException($"SMTC did not publish {title}. Sessions={manager.CurrentMediaSessions.Count}.");
-            }
-
-            var first = await ReadAsync("Fixture A", 3);
-            var next = await ReadAsync("Fixture B", 8);
-            if (first.Track!.SongId == next.Track!.SongId || !next.CanSeek || next.IsPlaying)
-                throw new InvalidOperationException("The new SMTC track did not update identity, seek range or pause state.");
-            selected = null;
-            if ((await provider.GetCurrentAsync()).Track != null || provider.LastTrack != null)
-                throw new InvalidOperationException("The previous track survived session loss.");
-            Console.WriteLine("::notice::Windows SMTC track change, timeline, pause and session loss OK");
+            var other = await ReadAsync("Fixture B", 21, true);
+            if (other.Track!.SourceApp == next.Track.SourceApp || other.Track.Id == next.Track.Id)
+                throw new InvalidOperationException("Same-song player handoff did not change identity.");
         }
         finally
         {
-            transport.IsEnabled = false;
+            peer.StandardInput.Close();
+            await peer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
         }
+        if (peer.ExitCode != 0) throw new InvalidOperationException($"Second player exited with {peer.ExitCode}.");
+        var resumed = await ReadAsync("Fixture B", 8, false);
+        if (resumed.Track!.Id != next.Track.Id)
+            throw new InvalidOperationException("Did not return to the paused player.");
+        selected = null;
+        if ((await provider.GetCurrentAsync()).Track != null || provider.LastTrack != null)
+            throw new InvalidOperationException("The previous track survived session loss.");
+        Console.WriteLine("::notice::Windows SMTC two players, track change, timeline, pause and session loss OK");
     }
 }

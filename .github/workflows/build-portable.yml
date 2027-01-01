@@ -165,7 +165,7 @@ jobs:
           Assert-NativeExit 'Native portable probe' $probeLog
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
-              --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --player-sessions 2>&1 | Tee-Object -Variable playerLog
+              --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --player-sessions $probe 2>&1 | Tee-Object -Variable playerLog
             Assert-NativeExit 'Windows media sessions' $playerLog
           }
 

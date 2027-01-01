@@ -88,9 +88,15 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["--player-sessions"])
+        if (args is ["--publish-fixture", var marker])
         {
-            Task.Run(PlayerSessionProbe.RunAsync).WaitAsync(TimeSpan.FromSeconds(40)).GetAwaiter().GetResult();
+            PlayerSessionProbe.RunPeer(marker);
+            return 0;
+        }
+
+        if (args is ["--player-sessions", var directory])
+        {
+            Task.Run(() => PlayerSessionProbe.RunAsync(directory)).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
             return 0;
         }
 
