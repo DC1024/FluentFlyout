@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.IO;
+using FluentFlyout.Classes.Utils;
 using FluentFlyout.Lyrics.Adapter;
 using FluentFlyout.Lyrics.Models;
 using Windows.Media;
@@ -84,28 +85,41 @@ internal static class PlayerSessionProbe
 
         // Launch the built apphost separately from the dotnet-hosted reader so
         // the same title and artist are visible under two application IDs.
-        using var peer = Process.Start(new ProcessStartInfo(Path.Combine(probeDirectory, "Probe.Screenshot.exe"))
+        const string executable = "Probe.Screenshot.exe";
+        var start = new ProcessStartInfo(Path.Combine(probeDirectory, executable))
         {
             UseShellExecute = false,
             RedirectStandardInput = true,
             ArgumentList = { "--publish-fixture", marker }
-        }) ?? throw new InvalidOperationException("Could not start the second player.");
-        try
+        };
+        for (int launch = 0; launch < 2; launch++)
         {
-            var other = await ReadAsync("Fixture B", 21, true);
-            if (other.Track!.SourceApp == next.Track.SourceApp || other.Track.Id == next.Track.Id)
-                throw new InvalidOperationException("Same-song player handoff did not change identity.");
-        }
-        finally
-        {
-            peer.StandardInput.Close();
-            if (!peer.WaitForExit(8000))
+            using var peer = Process.Start(start) ?? throw new InvalidOperationException("Could not start the second player.");
+            try
             {
-                peer.Kill();
-                throw new TimeoutException("Second player did not exit after closing its input.");
+                var other = await ReadAsync("Fixture B", 21, true);
+                if (other.Track!.SourceApp == next.Track.SourceApp || other.Track.Id == next.Track.Id)
+                    throw new InvalidOperationException("Same-song player handoff did not change identity.");
+
+                // Use the known executable ID to exercise the same PID lookup as the volume wheel.
+                int? target = MediaPlayerData.GetAndCacheProcessId(executable);
+                if (target != peer.Id)
+                    throw new InvalidOperationException($"Launch {launch + 1}: expected player PID {peer.Id}, got {target?.ToString() ?? "none"}.");
             }
+            finally
+            {
+                peer.StandardInput.Close();
+                if (!peer.WaitForExit(8000))
+                {
+                    peer.Kill();
+                    throw new TimeoutException("Second player did not exit after closing its input.");
+                }
+            }
+            if (peer.ExitCode != 0) throw new InvalidOperationException($"Second player exited with {peer.ExitCode}.");
+            if (MediaPlayerData.GetAndCacheProcessId(executable) != null)
+                throw new InvalidOperationException($"Closed player PID {peer.Id} is still a volume target.");
+            Console.WriteLine($"::notice::Player launch {launch + 1}: PID {peer.Id} matched and released");
         }
-        if (peer.ExitCode != 0) throw new InvalidOperationException($"Second player exited with {peer.ExitCode}.");
         var resumed = await ReadAsync("Fixture B", 8, false);
         if (resumed.Track!.Id != next.Track.Id)
             throw new InvalidOperationException("Did not return to the paused player.");
