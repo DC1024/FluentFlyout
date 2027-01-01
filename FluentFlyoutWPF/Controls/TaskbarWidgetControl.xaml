@@ -14,8 +14,6 @@
              FlowDirection="{Binding FlowDirection}">
     <Border Name="MainBorder"
             CornerRadius="6"
-            MouseEnter="Grid_MouseEnter"
-            MouseLeave="Grid_MouseLeave"
             MouseLeftButtonUp="Grid_MouseLeftButtonUp"
             MouseWheel="MainBorder_MouseWheel"
             ClipToBounds="True">

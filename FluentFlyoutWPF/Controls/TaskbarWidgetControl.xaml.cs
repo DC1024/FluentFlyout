@@ -133,6 +133,7 @@ public partial class TaskbarWidgetControl : UserControl
     /// </summary>
     private bool _isLyricsMode;
 
+    private readonly TaskbarHover _hover;
     private readonly FantCover _songCover;
     private readonly TextMarquee _titleMarquee;
     private readonly TextMarquee _artistMarquee;
@@ -159,12 +160,9 @@ public partial class TaskbarWidgetControl : UserControl
 
         SongImageBorder.SizeChanged += (_, _) => RefreshSeekbarProgress();
 
-        // for hover animation
-        if (MainBorder.Background is not SolidColorBrush)
-        {
-            MainBorder.Background = new SolidColorBrush(Colors.Transparent);
-            MainBorder.Background.Opacity = 0;
-        }
+        _hover = new TaskbarHover(MainBorder, TopBorder,
+            () => !string.IsNullOrEmpty(SongTitle.Text) || !string.IsNullOrEmpty(SongArtist.Text),
+            RefreshAppVolumeTooltip);
 
         Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
 
@@ -957,79 +955,6 @@ public partial class TaskbarWidgetControl : UserControl
             : null;
     }
 
-    private void Grid_MouseEnter(object sender, MouseEventArgs e)
-    {
-        if (string.IsNullOrEmpty(SongTitle.Text + SongArtist.Text)) return;
-
-        RefreshAppVolumeTooltip();
-
-        SolidColorBrush targetBackgroundBrush;
-        // hover effects with animations, hard-coded colors because I can't find the resource brushes
-        WindowsThemeDetector.GetWindowsTheme(out _, out var systemTheme);
-        bool isDark = systemTheme == WindowsThemeDetector.ThemeMode.Dark;
-
-        if (isDark)
-        { // dark mode
-            targetBackgroundBrush = new SolidColorBrush(Color.FromArgb(197, 255, 255, 255)) { Opacity = 0.075 };
-            TopBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(93, 255, 255, 255)) { Opacity = 0.25 };
-        }
-        else
-        { // light mode
-            targetBackgroundBrush = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255)) { Opacity = 0.6 };
-            TopBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(93, 255, 255, 255)) { Opacity = 1 };
-        }
-
-        // Animate background
-        var backgroundAnimation = new ColorAnimation
-        {
-            To = targetBackgroundBrush.Color,
-            Duration = TimeSpan.FromMilliseconds(200),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-
-        var backgroundOpacityAnimation = new DoubleAnimation
-        {
-            To = targetBackgroundBrush.Opacity,
-            Duration = TimeSpan.FromMilliseconds(200),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-
-        // rare case where background is not a SolidColorBrush after SetupWindow
-        if (MainBorder.Background is not SolidColorBrush)
-        {
-            MainBorder.Background = new SolidColorBrush(Colors.Transparent);
-            MainBorder.Background.Opacity = 0;
-        }
-
-        MainBorder.Background.BeginAnimation(SolidColorBrush.ColorProperty, backgroundAnimation);
-        MainBorder.Background.BeginAnimation(SolidColorBrush.OpacityProperty, backgroundOpacityAnimation);
-    }
-
-    private void Grid_MouseLeave(object sender, MouseEventArgs e)
-    {
-        if (string.IsNullOrEmpty(SongTitle.Text + SongArtist.Text)) return;
-
-        // Animate back to transparent
-        var backgroundAnimation = new ColorAnimation
-        {
-            To = Colors.Transparent,
-            Duration = TimeSpan.FromMilliseconds(200),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
-        };
-
-        var backgroundOpacityAnimation = new DoubleAnimation
-        {
-            To = 0,
-            Duration = TimeSpan.FromMilliseconds(200),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
-        };
-
-        MainBorder.Background?.BeginAnimation(SolidColorBrush.ColorProperty, backgroundAnimation);
-        MainBorder.Background?.BeginAnimation(SolidColorBrush.OpacityProperty, backgroundOpacityAnimation);
-
-        TopBorder.BorderBrush = Brushes.Transparent;
-    }
-
     private void Grid_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (_mainWindow == null) return;
@@ -1040,13 +965,9 @@ public partial class TaskbarWidgetControl : UserControl
 
     private void MainBorder_MouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (SettingsManager.Current.TaskbarWidgetScrollVolumeMode != 0 && _mainWindow != null)
-        {
-            float volumeDelta = Math.Clamp(e.Delta / 120f * TaskbarVolumeStep, -1f, 1f);
-            _mainWindow.AdjustTaskbarVolume(volumeDelta);
-        }
-
-        e.Handled = true;
+        if (_mainWindow == null || e.Delta == 0) return;
+        float delta = Math.Clamp(e.Delta / 120f * TaskbarVolumeStep, -1f, 1f);
+        e.Handled = _mainWindow.TryAdjustTaskbarVolume(delta);
     }
 
     public (double logicalWidth, double logicalHeight) CalculateSize(double dpiScale, double? availableWidth = null)
@@ -1427,6 +1348,7 @@ public partial class TaskbarWidgetControl : UserControl
                 UpdateAlbumArtCutoutMask(false);
                 SongImagePlaceholder.SetResourceReference(ForegroundProperty, "MicaWPF.Brushes.SystemAccentColorTertiary");
 
+                _hover.Reset();
                 if (SettingsManager.Current.TaskbarWidgetHideCompletely)
                 {
                     Visibility = Visibility.Collapsed;
@@ -1444,9 +1366,6 @@ public partial class TaskbarWidgetControl : UserControl
                 BackgroundImage.Source = null;
                 SongImageBorder.Margin = new Thickness(0, 0, 0, -3); // align music note better when no cover
 
-                MainBorder.Background = new SolidColorBrush(Colors.Transparent);
-                MainBorder.Background.Opacity = 0;
-                TopBorder.BorderBrush = Brushes.Transparent;
                 UpdateSeekbarPresentation();
 
                 Visibility = Visibility.Visible;

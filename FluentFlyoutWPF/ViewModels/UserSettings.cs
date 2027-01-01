@@ -624,6 +624,7 @@ public partial class UserSettings : ObservableObject
     /// </summary>
     /// <remarks>For now, this requires Premium and Taskbar Widget to be enabled.</remarks>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInteractWithTaskbarVisualizer))]
     public partial bool TaskbarVisualizerEnabled { get; set; }
 
     // ---- 歌词（P4）----
@@ -840,6 +841,7 @@ public partial class UserSettings : ObservableObject
     /// Whether the visualizer is clickable to open the visualizer settings page.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInteractWithTaskbarVisualizer))]
     public partial bool TaskbarVisualizerClickable { get; set; }
 
     /// <summary>
@@ -847,7 +849,12 @@ public partial class UserSettings : ObservableObject
     /// </summary>
     [XmlIgnore]
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInteractWithTaskbarVisualizer))]
     public partial bool TaskbarVisualizerHasContent { get; set; }
+
+    [XmlIgnore]
+    public bool CanInteractWithTaskbarVisualizer =>
+        TaskbarVisualizerEnabled && TaskbarVisualizerClickable && TaskbarVisualizerHasContent;
 
     /// <summary>
     /// The number of visualizer bars to display.
