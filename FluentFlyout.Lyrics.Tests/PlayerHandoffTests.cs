@@ -16,7 +16,7 @@ public sealed class PlayerHandoffTests : IDisposable
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
     private readonly StubLyricSource _source = new(KnownLyricProviders.LrcLib);
     private static readonly TrackInfo First = new("one", "Fixture", "Artist A", "Test", "Player A", TimeSpan.FromMinutes(3));
-    private static readonly TrackInfo Second = First with { SongId = "two", SourceApp = "Player B", Artist = "Artist B" };
+    private static readonly TrackInfo Second = First with { Id = "two", SourceApp = "Player B", Artist = "Artist B" };
 
     public PlayerHandoffTests()
     {
@@ -110,7 +110,7 @@ public sealed class PlayerHandoffTests : IDisposable
             [new LyricifyPayloadParser()], mappingResolver: new PassThroughMappingResolver(),
             trustPolicy: new LyricProviderTrustPolicy([_source.ProviderId], [_source.ProviderId]));
         await runner.RunAsync(First);
-        var sameSongElsewhere = First with { SourceApp = Second.SourceApp };
+        var sameSongElsewhere = First with { Id = "other", SourceApp = Second.SourceApp };
         var id = _source.ProviderId.Value;
         Assert.Null(await runner.ResolveCandidateAsync(sameSongElsewhere, id, First.Artist));
         var choice = Assert.IsType<ResolvedLyrics>(await runner.ResolveCandidateAsync(First, id, First.Artist));

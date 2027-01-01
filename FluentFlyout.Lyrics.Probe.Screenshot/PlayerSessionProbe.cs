@@ -99,7 +99,11 @@ internal static class PlayerSessionProbe
         finally
         {
             peer.StandardInput.Close();
-            await peer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
+            if (!peer.WaitForExit(8000))
+            {
+                peer.Kill();
+                throw new TimeoutException("Second player did not exit after closing its input.");
+            }
         }
         if (peer.ExitCode != 0) throw new InvalidOperationException($"Second player exited with {peer.ExitCode}.");
         var resumed = await ReadAsync("Fixture B", 8, false);

@@ -19,6 +19,10 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Keep simultaneous launches from registering multiple instances with Windows. A second
+  manual launch opens settings in the existing instance while logon launches stay silent
+- Retry audio session discovery after a temporary device failure and ignore late volume
+  changes from an expired player. Continue cleanup if a disconnected session fails to close
 - Complete the Persian lyrics and status messages. Switch reading direction and remeasure
   taskbar text when the language changes. Keep other preferences when a saved language is unavailable
 - Read current system or player volume before applying a wheel step. Recognize dedicated headset

@@ -51,16 +51,17 @@ $info.Environment['NO_PROXY'] = ''
 $readyMessage = 'Application startup completed. Minimized: True'
 $duplicateMessage = 'Existing instance detected; minimized launch: True'
 $registrationMessage = 'Registered for application restart after an update'
-function Assert-SilentDuplicate([Diagnostics.Process]$Process) {
+function Assert-Duplicate([Diagnostics.Process]$Process, [bool]$Minimized) {
     if ($Process.ExitCode -ne 0) { throw "Duplicate exited with code $($Process.ExitCode)." }
-    if (!(Test-FlyoutLaunchLog $duplicateMessage $Process.Id) -or (Test-FlyoutLaunchLog $readyMessage $Process.Id)) {
-        throw "PID $($Process.Id) did not exclusively follow the silent activation path."
+    if (!(Test-FlyoutLaunchLog "Existing instance detected; minimized launch: $Minimized" $Process.Id) -or
+        (Test-FlyoutLaunchLog "Application startup completed. Minimized: $Minimized" $Process.Id)) {
+        throw "PID $($Process.Id) did not follow the expected duplicate path (minimized=$Minimized)."
     }
     if (Test-FlyoutLaunchLog $registrationMessage $Process.Id) {
         throw "Duplicate PID $($Process.Id) registered for application restart."
     }
 }
-$first = $second = $secondary = $null
+$first = $second = $secondary = $manual = $null
 try {
     # Start both apphosts before waiting for any readiness signal. The second
     # process may win the mutex, especially on a busy ARM64 runner.
@@ -75,7 +76,7 @@ try {
     $electionMs = $timer.ElapsedMilliseconds
     if ($first.HasExited) { $primary = $second; $duplicate = $first }
     else { $primary = $first; $duplicate = $second }
-    Assert-SilentDuplicate $duplicate
+    Assert-Duplicate $duplicate $true
 
     $stage = 'primary initialization'
     do {
@@ -94,7 +95,7 @@ try {
         throw "Duplicate launch timed out after $($timer.ElapsedMilliseconds) ms. Cold start took $coldMs ms."
     }
     $duplicateMs = $timer.ElapsedMilliseconds
-    Assert-SilentDuplicate $secondary
+    Assert-Duplicate $secondary $true
     if (Test-FlyoutLaunchLog $duplicateMessage $primary.Id) { throw 'Primary also logged a duplicate activation.' }
     Start-Sleep -Milliseconds 750
     $primary.Refresh()
@@ -105,6 +106,23 @@ try {
     if (!(Test-FlyoutLaunchLog $registrationMessage $primary.Id)) {
         throw "Primary PID $($primary.Id) did not register for application restart."
     }
+
+    # An explicit double-click must still reach the listener on the same primary.
+    $stage = 'manual activation'
+    $info.ArgumentList.Clear()
+    $manual = [Diagnostics.Process]::Start($info)
+    if (!$manual.WaitForExit(15000)) { throw 'Manual duplicate did not exit within 15 seconds.' }
+    Assert-Duplicate $manual $false
+    $timer.Restart()
+    do {
+        $primary.Refresh()
+        if ($primary.HasExited) { throw 'Manual activation terminated the original instance.' }
+        if ($primary.MainWindowHandle -ne [IntPtr]::Zero -and $primary.MainWindowTitle -eq 'FluentFlyout Lyrics') { break }
+        if ($timer.ElapsedMilliseconds -ge 15000) { throw 'The primary did not display the settings window.' }
+        Start-Sleep -Milliseconds 100
+    } while ($true)
+    if (Test-FlyoutStartupEntry) { throw 'Opening settings enabled an unwanted logon entry.' }
+    Write-Output "::notice::Manual launch $($manual.Id) opened settings on primary $($primary.Id)"
     Write-Output "::notice::Concurrent $env:RUNNER_ARCH winner $($primary.Id), silent exit $($duplicate.Id) in $electionMs ms, warm duplicate $($secondary.Id), one restart registration"
     Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK (cold $coldMs ms, duplicate $duplicateMs ms)"
 }
@@ -115,7 +133,7 @@ catch {
     throw "$($_.Exception.Message) $($detail -join ' ')"
 }
 finally {
-    foreach ($child in @($secondary, $second, $first)) {
+    foreach ($child in @($manual, $secondary, $second, $first)) {
         if ($null -eq $child) { continue }
         if (!$child.HasExited) { $child.Kill(); $child.WaitForExit() }
         $child.Dispose()

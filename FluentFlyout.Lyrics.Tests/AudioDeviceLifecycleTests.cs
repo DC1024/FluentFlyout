@@ -123,34 +123,22 @@ public sealed class AudioDeviceLifecycleTests
                     return replacement;
             }
         }
-        var devices = WpfStaHost.Invoke(() => new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), Open));
-        var observer = WpfStaHost.Invoke(() =>
+        await WpfStaHost.Invoke(async () =>
         {
-            var monitor = new ExternalVolumeMonitor(500, devices, _ => false);
-            monitor.ExternalVolumeChanged += (_, _) => notifications++;
-            return monitor;
-        });
-        try
-        {
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), Open);
+            using var observer = new ExternalVolumeMonitor(500, devices, _ => false);
+            observer.ExternalVolumeChanged += (_, _) => notifications++;
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            WpfStaHost.Invoke(() =>
-            {
-                Assert.Equal(3, attempts);
-                Assert.Equal(1, broken.Disposals);
-                Assert.False(broken.Subscribed);
-                Assert.True(replacement.Subscribed);
-                replacement.Notify(0.5f, true);
-                replacement.Notify(0.5f, false);
-                Drain();
-                Assert.Equal(1, notifications);
-                Assert.Empty(replacement.Writes);
-                return true;
-            });
-        }
-        finally
-        {
-            WpfStaHost.Invoke(() => { observer.Dispose(); devices.Dispose(); return true; });
-        }
+            Assert.Equal(3, attempts);
+            Assert.Equal(1, broken.Disposals);
+            Assert.False(broken.Subscribed);
+            Assert.True(replacement.Subscribed);
+            replacement.Notify(0.5f, true);
+            replacement.Notify(0.5f, false);
+            Drain();
+            Assert.Equal(1, notifications);
+            Assert.Empty(replacement.Writes);
+        });
         Assert.False(replacement.Subscribed);
         Assert.Equal(1, replacement.Disposals);
     }

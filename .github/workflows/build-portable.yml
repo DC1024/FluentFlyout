@@ -163,10 +163,20 @@ jobs:
           dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
             --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --portable $rid 2>&1 | Tee-Object -Variable probeLog
           Assert-NativeExit 'Native portable probe' $probeLog
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
-              --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --player-sessions $probe 2>&1 | Tee-Object -Variable playerLog
-            Assert-NativeExit 'Windows media sessions' $playerLog
+
+      - name: 验证双播放器切换与时间轴（Windows SMTC）
+        if: github.event_name == 'workflow_dispatch' && steps.skip.outputs.skip != 'true'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP probe
+          $unpacked = Join-Path $env:RUNNER_TEMP portable
+          dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
+            --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --player-sessions $probe 2>&1 | Tee-Object -Variable playerLog
+          if ($LASTEXITCODE -ne 0) {
+            $detail = ($playerLog | Select-Object -Last 20) -join ' '
+            Write-Output "::error title=Windows media sessions::$($detail.Replace('%', '%25'))"
+            exit 1
           }
 
       - name: 验证冷启动、静默重复启动和关闭自启
