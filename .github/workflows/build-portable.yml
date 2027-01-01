@@ -146,16 +146,23 @@ jobs:
         shell: pwsh
         run: |
           $rid = '${{ matrix.rid }}'
+          function Assert-NativeExit([string]$step, $output) {
+            if ($LASTEXITCODE -eq 0) { return }
+            $detail = ($output | Select-Object -Last 30) -join ' '
+            Write-Output "::error title=$step ($rid)::$($detail.Replace('%', '%25'))"
+            exit $LASTEXITCODE
+          }
           $probe = Join-Path $env:RUNNER_TEMP probe
           $unpacked = Join-Path $env:RUNNER_TEMP portable
           dotnet build FluentFlyout.Lyrics.Probe.Screenshot/Probe.Screenshot.csproj `
-            -c "$env:CONFIGURATION" -r $rid --self-contained false -p:Platform=${{ matrix.platform }} -o $probe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            -c "$env:CONFIGURATION" -r $rid --self-contained false -p:Platform=${{ matrix.platform }} -o $probe 2>&1 | Tee-Object -Variable buildLog
+          Assert-NativeExit 'Probe build' $buildLog
           Expand-Archive -LiteralPath "FluentFlyoutLyrics-portable-$rid.zip" -DestinationPath $unpacked
           # Only inject the probe entry point. Resolve all dependencies from the extracted package.
           Copy-Item "$probe/Probe.Screenshot.dll" $unpacked
           dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
-            --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --portable $rid
+            --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --portable $rid 2>&1 | Tee-Object -Variable probeLog
+          Assert-NativeExit 'Native portable probe' $probeLog
 
       - name: 归档便携版
         if: steps.skip.outputs.skip != 'true'
