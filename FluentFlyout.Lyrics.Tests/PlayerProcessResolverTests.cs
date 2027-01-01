@@ -72,16 +72,16 @@ public sealed class PlayerProcessResolverTests
     {
         var running = new List<PlayerProcess> { Player };
         var resolver = Create(running);
-        Assert.Equal(Player, resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Equal(Player, resolver.Resolve(Music, forAction: true).Process);
         running.Clear();
-        Assert.Null(resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Null(resolver.Resolve(Music, forAction: true).Process);
         var restarted = Player with { Id = 404, StartTime = 2 };
         running.Add(restarted);
-        Assert.Equal(restarted, resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Equal(restarted, resolver.Resolve(Music, forAction: true).Process);
         running[0] = Telegram with { Id = restarted.Id, StartTime = 3 };
-        Assert.Null(resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Null(resolver.Resolve(Music, forAction: true).Process);
         running.Add(Player);
-        Assert.Equal(Player, resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Equal(Player, resolver.Resolve(Music, forAction: true).Process);
     }
 
     [Fact]
@@ -91,9 +91,9 @@ public sealed class PlayerProcessResolverTests
         var resolver = Create(running);
         Assert.Equal(Player, resolver.Resolve(Music).Process);
         running[0] = Player with { StartTime = 2 };
-        Assert.Equal(running[0], resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Equal(running[0], resolver.Resolve(Music, forAction: true).Process);
         running[0] = Telegram with { Id = Player.Id, StartTime = 2 };
-        Assert.Null(resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Null(resolver.Resolve(Music, forAction: true).Process);
     }
 
     [Fact]
@@ -104,9 +104,9 @@ public sealed class PlayerProcessResolverTests
         var resolver = new PlayerProcessResolver(_ => new("Shared title", null),
             () => { scans++; return running; }, id => running.Find(p => p.Id == id));
         Assert.Equal(Player, resolver.Resolve(Music).Process);
-        Assert.Equal(Player, resolver.Resolve(Music.ToUpperInvariant(), requireLive: true).Process);
+        Assert.Equal(Player, resolver.Resolve(Music.ToUpperInvariant()).Process);
         Assert.Equal(1, scans);
-        Assert.Null(resolver.Resolve("Shared title", requireLive: true).Process);
+        Assert.Null(resolver.Resolve("Shared title", forAction: true).Process);
         resolver.Forget(Music);
         running.Clear();
         Assert.Null(resolver.Resolve(Music).Process);
@@ -117,7 +117,49 @@ public sealed class PlayerProcessResolverTests
     public void ExitDuringDiscoveryCannotPublishAStaleVolumeTarget()
     {
         var resolver = new PlayerProcessResolver(_ => default, () => [Player], _ => null);
-        Assert.Null(resolver.Resolve(Music, requireLive: true).Process);
+        Assert.Null(resolver.Resolve(Music, forAction: true).Process);
+    }
+
+    [Fact]
+    public void ASecondInstallationOrBetterMatchCanAppearDuringTheDisplayCacheInterval()
+    {
+        var running = new List<PlayerProcess> { Player };
+        var resolver = Create(running);
+        Assert.Equal(Player, resolver.Resolve(Music).Process);
+        running.Add(Player with { Id = 205, Path = @"D:\Other\YandexMusic.exe" });
+        Assert.Null(resolver.Resolve(Music, forAction: true).Process);
+        var native = Player with { Id = 206, Path = @"D:\App\Player.exe", ApplicationId = Music };
+        running.Add(native);
+        Assert.Equal(native, resolver.Resolve(Music, forAction: true).Process);
+    }
+
+    [Fact]
+    public void CachedMissesExpireButAnActionAlwaysChecksForANewPlayer()
+    {
+        var clock = new ManualTimeProvider();
+        var running = new List<PlayerProcess>();
+        int scans = 0, registrations = 0;
+        var resolver = new PlayerProcessResolver(_ => { registrations++; return default; },
+            () => { scans++; return running; }, id => running.Find(p => p.Id == id), time: clock);
+
+        Assert.Null(resolver.Resolve(Music).Process);
+        clock.AdvanceMilliseconds(4999);
+        Assert.Null(resolver.Resolve(Music).Process);
+        Assert.Equal(1, scans);
+        running.Add(Player);
+        Assert.Equal(Player, resolver.Resolve(Music, forAction: true).Process);
+        Assert.Equal(2, scans);
+        Assert.Equal(1, registrations);
+        clock.AdvanceMilliseconds(1);
+        Assert.Equal(Player, resolver.Resolve(Music).Process);
+        Assert.Equal(3, scans);
+        Assert.Equal(2, registrations);
+
+        running[0] = Telegram with { Id = Player.Id };
+        Assert.Null(resolver.Resolve(Music).Process);
+        running.Add(Player with { Id = 207 });
+        clock.AdvanceSeconds(60);
+        Assert.Equal(207, resolver.Resolve(Music).Process?.Id);
     }
 
     private static PlayerProcessResolver Create(List<PlayerProcess> running) =>

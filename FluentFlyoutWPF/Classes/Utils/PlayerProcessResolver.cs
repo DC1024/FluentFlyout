@@ -28,25 +28,28 @@ internal sealed class PlayerProcessResolver(
     private readonly ConcurrentDictionary<string, (PlayerResolution Value, long At)> _cache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(5);
 
-    public void Forget(string id) => _cache.TryRemove(id, out _);
+    public void Forget(string id)
+    {
+        if (!string.IsNullOrWhiteSpace(id)) _cache.TryRemove(id, out _);
+    }
 
-    public PlayerResolution Resolve(string id, bool requireLive = false)
+    public bool IsCurrent(PlayerProcess process) => process.IsSameInstance(read(process.Id));
+
+    public PlayerResolution Resolve(string id, bool forAction = false)
     {
         if (string.IsNullOrWhiteSpace(id)) return default;
-        if (_cache.TryGetValue(id, out var cached) && _time.GetElapsedTime(cached.At) < Lifetime)
-        {
-            // A displayed name may outlive the player. Never use a cached PID for an
-            // action without checking its creation time, even within the cache interval.
-            if (!requireLive || cached.Value.Process is { } old && old.IsSameInstance(read(old.Id)))
-                return cached.Value;
-        }
+        bool fresh = _cache.TryGetValue(id, out var cached) && _time.GetElapsedTime(cached.At) < Lifetime;
+        // Display updates can reuse a verified result or a short-lived miss. For a
+        // write or activation, a second instance may have appeared in the meantime.
+        if (fresh && !forAction && (cached.Value.Process is not { } old || IsCurrent(old)))
+            return cached.Value;
 
-        var app = registration(id);
+        var app = fresh ? cached.Value.Registration : registration(id);
         var owner = Select(id, app.TargetPath, enumerate(), hasWindow);
-        if (requireLive && owner != null && !owner.IsSameInstance(read(owner.Id)))
-            owner = null;
+        if (owner != null && !IsCurrent(owner)) owner = null;
         var resolution = new PlayerResolution(app, owner);
-        _cache[id] = (resolution, _time.GetTimestamp());
+        // Rechecking the process must not extend the lifetime of the shell lookup.
+        _cache[id] = (resolution, fresh ? cached.At : _time.GetTimestamp());
         return resolution;
     }
 

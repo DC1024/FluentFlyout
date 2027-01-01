@@ -30,7 +30,7 @@ public static class MediaPlayerData
     }
 
     public static int? GetAndCacheProcessId(string mediaPlayerId) =>
-        Resolver.Resolve(mediaPlayerId, requireLive: true).Process?.Id;
+        Resolver.Resolve(mediaPlayerId, forAction: true).Process?.Id;
 
     internal static void Forget(string mediaPlayerId) => Resolver.Forget(mediaPlayerId);
 
@@ -82,7 +82,7 @@ public static class MediaPlayerData
     {
         try
         {
-            var target = Resolver.Resolve(mediaPlayerId, requireLive: true).Process;
+            var target = Resolver.Resolve(mediaPlayerId, forAction: true).Process;
             if (target == null) return false;
             using var process = Process.GetProcessById(target.Id);
             if (process.StartTime.ToFileTimeUtc() != target.StartTime) return false;
