@@ -67,9 +67,9 @@ FluentFlyout Lyrics 是 [FluentFlyout](https://github.com/unchihugo/FluentFlyout
 
 ### 2. 开机不再弹设置窗口
 
-原版同时注册了两个自启入口——MSIX 的 `windows.startupTask` 和一条 `HKCU\...\Run` 值——而这两条都不带任何「本次是自启」的标记。第二份实例抢不到单例互斥量，就给第一份发信号把设置窗口叫出来，于是**每次开机都以设置窗口收场**。
+开启自启后，便携版会在媒体服务和窗口初始化成功后更新 Windows 登录项。登录项带有 `--minimized` 参数，重复启动会静默退出。手动再次打开应用仍可唤出设置窗口。
 
-这个分支让自启入口带上 `--minimized`，带这个标记的第二实例一律静默退出；并且在以打包身份运行时干脆不写 `Run` 值——清单里的 `startupTask` 已经覆盖了这件事。双击图标仍然照常打开设置窗口。
+MSIX 版使用 Windows 启动任务。若系统已禁用它，可在「设置 → 应用 → 启动」中检查。
 
 ### 3. 修掉的缺陷
 
@@ -107,6 +107,8 @@ FluentFlyout Lyrics 是 [FluentFlyout](https://github.com/unchihugo/FluentFlyout
 1. 登录 GitHub，打开[便携版构建工作流](https://github.com/DC1024/FluentFlyout/actions/workflows/build-portable.yml)，选择 `master` 分支上最近一次成功的运行。核对提交号，确认包含你需要的改动。
 2. 在运行页面底部的 **Artifacts** 中下载 `FluentFlyoutLyrics-portable-win-x64`。
 3. 解压下载的文件。如果里面还有 `FluentFlyoutLyrics-portable-win-x64.zip`，再解压一次。保留整个目录，运行其中的 `FluentFlyoutLyrics.exe`。
+
+ARM64 设备请安装 ARM64 桌面运行时，并选择包含 `FluentFlyoutLyrics-portable-win-arm64` 的成功手动构建。ARM64 版会使用 MicaWPF 内置的 Windows 系统取色回退方案。
 
 测试包保留 30 天。`master` 上只有歌词核心、WPF 应用或便携版工作流的相关路径发生变化时才自动构建，也可手动触发。若没有可用的测试包，或想使用最新提交，请按下节自行编译。
 
@@ -155,6 +157,8 @@ dotnet publish FluentFlyoutWPF/FluentFlyout.csproj -c "GitHub Release" -r win-x6
 自动匹配会并行检索已启用的渠道，优先级依次为 QQ 音乐、QQ 音乐 V2、酷狗、网易云、LRCLIB。首选渠道达到优先采纳分时可直接采用。设置从下一次检索起生效。
 
 最终匹配结果和手动选择保存在 `%APPDATA%\FluentFlyout\Lyrics\lyrics-cache-v2.db`。首次使用时从 `%APPDATA%\TaskbarLyrics\database` 导入兼容的旧版 JSON 结果，保留原文件。
+
+从 `user-lyric-bindings-v1.json` 导入的手动选择适用于不同的歌词源设置。「清除手动选择并自动匹配」只清除当前歌名和歌手对应的手动选择，保留其他歌曲及自动缓存。升级已有数据库时，程序只会迁移与原始 V1 文件中的记录信息、歌词内容都一致的旧条目。
 
 在 **任务栏小组件** 中可选择边缘进度条、封面进度环或关闭进度显示。**锁定键** 页面可单独设置浮窗位置。媒体键或音量键与其他程序冲突时，可在 **高级** 中关闭键盘钩子触发浮窗。
 

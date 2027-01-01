@@ -1,7 +1,6 @@
 // Copyright (c) 2024-2026 The FluentFlyout Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF.Classes;
 
 namespace FluentFlyoutWPF;
@@ -42,13 +41,8 @@ public partial class MainWindow
 
     private void HeadsetControls_OnExternalVolumeChanged(object? sender, EventArgs e)
     {
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (!SettingsManager.Current.MediaFlyoutVolumeKeysExcluded)
-                TryShowMediaFlyoutDebounced();
-
-            ShowVolumeFlyout();
-        });
+        if (sender == _externalVolumeMonitor)
+            ShowKeyFlyouts(MediaKeySource.ExternalVolume, 0);
     }
 
     //    private void HeadsetControls_OnPlaybackStateChanged(MediaSession mediaSession, GlobalSystemMediaTransportControlsSessionPlaybackInfo? playbackInfo = null)

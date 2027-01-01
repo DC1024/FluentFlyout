@@ -20,6 +20,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
     private const int RetiredRawKind = 1;
     private const int RetiredParsedKind = 2;
     private const int ResolvedKind = 3;
+    private const int ManualBindingMigration = 4;
     private const int MaxMemoryEntries = 32;
     private const long MaxEstimatedMemoryBytes = 16 * 1024 * 1024;
 
@@ -131,8 +132,9 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var connection = Open();
-                EnsureImported(connection);
+                EnsureImported(connection, cancellationToken);
 
                 using var transaction = connection.BeginTransaction();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -169,12 +171,11 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             current.Diagnostics.All(pair => expected.Diagnostics.TryGetValue(pair.Key, out var value) && pair.Value == value);
     }
 
-    internal bool Remove(string key, bool isExplicitReset = false)
+    internal bool Remove(string key, bool isExplicitReset = false, CancellationToken cancellationToken = default)
     {
         var cacheKey = key.ToUpperInvariant();
         lock (_gate)
         {
-            Forget(cacheKey);
             if (_disposed)
             {
                 return false;
@@ -182,10 +183,12 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var connection = Open();
-                EnsureImported(connection);
+                EnsureImported(connection, cancellationToken);
 
                 using var transaction = connection.BeginTransaction();
+                cancellationToken.ThrowIfCancellationRequested();
                 using var command = connection.CreateCommand();
                 command.Transaction = transaction;
                 BindKey(command, cacheKey);
@@ -193,7 +196,8 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 {
                     // A deferred migration must respect deletions as well as new saves.
                     // Store only the hashed key until that migration succeeds.
-                    command.CommandText = "SELECT 1 FROM legacy_import WHERE kind = $kind";
+                    command.CommandText = "SELECT 1 FROM legacy_import WHERE kind = $migration";
+                    command.Parameters.AddWithValue("$migration", ManualBindingMigration);
                     if (command.ExecuteScalar() is null)
                     {
                         command.CommandText = CreateResetTable;
@@ -204,7 +208,9 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 }
                 command.CommandText = "DELETE FROM cache_entry WHERE kind = $kind AND cache_key = $key";
                 command.ExecuteNonQuery();
+                cancellationToken.ThrowIfCancellationRequested();
                 transaction.Commit();
+                Forget(cacheKey);
                 return true;
             }
             catch (Exception exception) when (IsStorageFailure(exception))
@@ -233,6 +239,7 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 command.CommandText = "DELETE FROM cache_entry; DELETE FROM lyric_content;";
                 command.ExecuteNonQuery();
                 MarkImported(transaction, ResolvedKind);
+                MarkImported(transaction, ManualBindingMigration);
                 MarkImported(transaction, RetiredRawKind);
 
                 transaction.Commit();
@@ -363,37 +370,31 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             using var transaction = connection.BeginTransaction();
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = "SELECT 1 FROM legacy_import WHERE kind = $kind";
-            command.Parameters.AddWithValue("$kind", ResolvedKind);
+            command.CommandText = "SELECT 1 FROM legacy_import WHERE kind = $migration";
+            command.Parameters.AddWithValue("$migration", ManualBindingMigration);
             if (command.ExecuteScalar() is null)
             {
-                // A previous launch may have saved choices while the old file was
-                // damaged. Preserve those rows on retry. Within a V1 file the last
-                // binding for a song still wins.
-                command.CommandText = CreateResetTable;
-                command.ExecuteNonQuery();
-                command.CommandText = """
-                    SELECT cache_key FROM cache_entry WHERE kind = $kind
-                    UNION ALL SELECT cache_key FROM legacy_reset
-                    """;
-                var existing = new HashSet<string>(StringComparer.Ordinal);
-                using (var reader = command.ExecuteReader())
-                {
-                    while (reader.Read())
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        existing.Add(reader.GetString(0));
-                    }
-                }
+                command.CommandText = "SELECT 1 FROM legacy_import WHERE kind = $kind";
+                command.Parameters.AddWithValue("$kind", ResolvedKind);
+                bool upgrading = command.ExecuteScalar() is not null;
+
+                // Most upgrades have no V1 binding file. Avoid scanning the cache
+                // unless there is at least one entry to import.
+                HashSet<string>? existing = null;
                 _legacy.ImportResolved((key, entry) =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (upgrading && !RemoveVerifiedV1Copy(transaction, entry))
+                        return;
+
+                    existing ??= ReadPreservedKeys(command, cancellationToken);
                     var normalized = key.ToUpperInvariant();
                     if (!existing.Contains(normalized))
                         Upsert(transaction, normalized, entry);
-                });
+                }, bindingsOnly: upgrading);
                 cancellationToken.ThrowIfCancellationRequested();
                 MarkImported(transaction, ResolvedKind);
+                MarkImported(transaction, ManualBindingMigration);
             }
 
             transaction.Commit();
@@ -408,11 +409,53 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
         }
     }
 
+    // Snapshot only keys present before the first import write. This protects
+    // newer saves and pending resets but lets the last V1 binding for a song win.
+    private static HashSet<string> ReadPreservedKeys(SqliteCommand command, CancellationToken cancellationToken)
+    {
+        command.CommandText = CreateResetTable;
+        command.ExecuteNonQuery();
+        command.CommandText = """
+            SELECT cache_key FROM cache_entry WHERE kind = $kind
+            UNION ALL SELECT cache_key FROM legacy_reset
+            """;
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            keys.Add(reader.GetString(0));
+        }
+        return keys;
+    }
+
+    // Earlier builds imported V1 choices as unscoped matches. Only move a row
+    // when the original V1 file proves both its metadata and payload are unchanged.
+    // The caller retains any newer manual choice or pending reset in the same transaction.
+    private static bool RemoveVerifiedV1Copy(SqliteTransaction transaction, ResolvedLyricCacheEntry entry)
+    {
+        if (!ResolvedLyricCacheRecords.TryCreateCacheKey(entry.Title, entry.Artist, null, out var oldKey))
+            return false;
+
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DELETE FROM cache_entry
+            WHERE kind = $kind AND cache_key = $key AND metadata = $metadata
+                AND EXISTS (SELECT 1 FROM lyric_content WHERE id = cache_entry.content_id AND payload = $content)
+            """;
+        BindKey(command, oldKey.ToUpperInvariant());
+        command.Parameters.AddWithValue("$metadata", JsonSerializer.SerializeToUtf8Bytes(
+            entry with { SelectionContext = null, Content = null }));
+        command.Parameters.AddWithValue("$content", JsonSerializer.SerializeToUtf8Bytes(entry.Content));
+        return command.ExecuteNonQuery() == 1;
+    }
+
     private static void MarkImported(SqliteTransaction transaction, int kind)
     {
         using var command = transaction.Connection!.CreateCommand();
         command.Transaction = transaction;
-        if (kind == ResolvedKind)
+        if (kind == ManualBindingMigration)
         {
             // Removing pending resets and committing the import must be atomic.
             command.CommandText = "DROP TABLE IF EXISTS legacy_reset";

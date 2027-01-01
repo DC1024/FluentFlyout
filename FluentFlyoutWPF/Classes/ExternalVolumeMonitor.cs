@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using NAudio.CoreAudioApi;
+using System.Windows.Threading;
 
 namespace FluentFlyoutWPF.Classes;
 
@@ -10,78 +11,103 @@ public class ExternalVolumeMonitor : IDisposable
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
     private readonly int _localInputGracePeriodMs;
-    private MMDevice? _device;
+    private readonly AudioDeviceMonitor _monitor;
+    private readonly Func<int, bool> _hadLocalInput;
+    private readonly DispatcherTimer _retry;
+    private int _retries;
+    private bool _disposed;
+    private IAudioOutput? _device;
+    private AudioEndpointVolumeNotificationDelegate? _handler;
     private float _lastVolume;
     private bool _lastMuted;
 
     public event EventHandler? ExternalVolumeChanged;
 
     public ExternalVolumeMonitor(int localInputGracePeriodMs)
+        : this(localInputGracePeriodMs, AudioDeviceMonitor.Instance, LocalInputDetector.HadInputWithin) { }
+
+    internal ExternalVolumeMonitor(int localInputGracePeriodMs, AudioDeviceMonitor monitor, Func<int, bool> hadLocalInput)
     {
         _localInputGracePeriodMs = localInputGracePeriodMs;
-
-        AudioDeviceMonitor.Instance.DefaultDeviceChanged += OnDefaultDeviceChanged;
-        AttachDevice(AudioDeviceMonitor.Instance.GetDefaultRenderDevice());
+        _monitor = monitor;
+        _hadLocalInput = hadLocalInput;
+        _retry = new DispatcherTimer(DispatcherPriority.Background, monitor.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(500)
+        };
+        _retry.Tick += AttachDevice;
+        _monitor.DefaultDeviceChanged += OnDefaultDeviceChanged;
+        AttachDevice(null, EventArgs.Empty);
     }
 
-    private void AttachDevice(MMDevice? device)
+    private void AttachDevice(object? sender, EventArgs e)
     {
+        _retry.Stop();
+        if (_disposed) return;
+
         DetachDevice();
-
-        if (device == null)
-            return;
-
         try
         {
-            _lastVolume = device.AudioEndpointVolume.MasterVolumeLevelScalar;
-            _lastMuted = device.AudioEndpointVolume.Mute;
-            device.AudioEndpointVolume.OnVolumeNotification += OnVolumeNotification;
-            _device = device;
+            var device = _monitor.OpenOutput();
+            if (device != null)
+            {
+                _device = device;
+                _lastVolume = device.Volume;
+                _lastMuted = device.Mute;
+                _handler = data => OnVolumeNotification(device, data);
+                device.VolumeNotification += _handler;
+                return;
+            }
         }
         catch (Exception ex)
         {
-            Logger.Error(ex, "Failed to watch volume of device {0}", device.FriendlyName);
-            device.Dispose();
+            Logger.Warn(ex, "Failed to watch the default audio output");
+            DetachDevice();
         }
+
+        // A Bluetooth endpoint may be announced before it can be opened.
+        if (++_retries <= 4) _retry.Start();
     }
 
     private void DetachDevice()
     {
-        if (_device == null)
-            return;
-
+        if (_device is not { } device) return;
+        _device = null;
         try
         {
-            _device.AudioEndpointVolume.OnVolumeNotification -= OnVolumeNotification;
-            _device.Dispose();
+            if (_handler != null) device.VolumeNotification -= _handler;
         }
         catch (Exception ex)
         {
-            Logger.Error(ex, "Failed to stop watching device volume");
+            Logger.Warn(ex, "Failed to stop watching device volume");
         }
-        finally
-        {
-            _device = null;
-        }
+        _handler = null;
+        try { device.Dispose(); }
+        catch (Exception ex) { Logger.Warn(ex, "Failed to release audio output"); }
     }
 
     private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e)
     {
-        System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-        {
-            AttachDevice(AudioDeviceMonitor.Instance.GetDeviceById(e.DeviceId));
-        });
+        _retries = 0;
+        AttachDevice(sender, e);
     }
 
-    private void OnVolumeNotification(AudioVolumeNotificationData data)
+    private void OnVolumeNotification(IAudioOutput source, AudioVolumeNotificationData data)
     {
-        // the volume mixer writes the same volume back when syncing
+        // Check input at notification time, not after a busy dispatcher catches up.
+        var local = _hadLocalInput(_localInputGracePeriodMs);
+        if (_monitor.Dispatcher.HasShutdownStarted) return;
+        _monitor.Dispatcher.BeginInvoke(() => ApplyNotification(source, data, local));
+    }
+
+    private void ApplyNotification(IAudioOutput source, AudioVolumeNotificationData data, bool local)
+    {
+        if (_disposed || source != _device) return;
         bool changed = MathF.Abs(data.MasterVolume - _lastVolume) > 0.001f || data.Muted != _lastMuted;
         _lastVolume = data.MasterVolume;
         _lastMuted = data.Muted;
 
-        if (!changed || LocalInputDetector.HadInputWithin(_localInputGracePeriodMs))
-            return;
+        if (!changed || local) return;
 
 #if DEBUG
         Logger.Debug("External volume change detected: {0:P0}, muted: {1}", data.MasterVolume, data.Muted);
@@ -91,7 +117,11 @@ public class ExternalVolumeMonitor : IDisposable
 
     public void Dispose()
     {
-        AudioDeviceMonitor.Instance.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+        if (_disposed) return;
+        _disposed = true;
+        _retry.Stop();
+        _retry.Tick -= AttachDevice;
+        _monitor.DefaultDeviceChanged -= OnDefaultDeviceChanged;
         DetachDevice();
 
         GC.SuppressFinalize(this);

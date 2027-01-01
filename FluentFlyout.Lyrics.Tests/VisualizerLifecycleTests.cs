@@ -5,6 +5,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF.Classes;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using Xunit;
 
@@ -34,6 +35,56 @@ public sealed class VisualizerLifecycleTests
             Assert.True(SettingsManager.Current.TaskbarVisualizerHasContent);
             Assert.True(HasPixels(visualizer));
         });
+    }
+
+    [Fact]
+    public async Task RemovalAndReplacementRestartOnceAndIgnoreTheOldCapture()
+    {
+        var first = new TestInput();
+        var next = new TestInput { SendOnStart = false };
+        var client = new AudioDeviceNotificationClient();
+        var sources = new Queue<TestInput>([first, next]);
+        var previous = SettingsManager.Current;
+        var previousCount = Visualizer.BarCount;
+        var (devices, visualizer) = WpfStaHost.Invoke(() =>
+        {
+            SettingsManager.Current = new() { TaskbarVisualizerEnabled = true };
+            var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, client);
+            var visualizer = new Visualizer(sources.Dequeue, devices);
+            visualizer.Start();
+            client.OnDefaultDeviceChanged(DataFlow.Render, Role.Multimedia, null);
+            client.OnDefaultDeviceChanged(DataFlow.Render, Role.Multimedia, "headset");
+            return (devices, visualizer);
+        });
+
+        try
+        {
+            await next.Started.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            WpfStaHost.Invoke(() =>
+            {
+                Assert.Equal(1, first.Disposals);
+                Assert.False(first.HasHandlers);
+                Assert.Equal(1, next.Starts);
+                first.SendQueuedFrame();
+                Assert.False(HasPixels(visualizer));
+                next.SendQueuedFrame();
+                Assert.True(HasPixels(visualizer));
+                return true;
+            });
+        }
+        finally
+        {
+            WpfStaHost.Invoke(() =>
+            {
+                visualizer.Dispose();
+                devices.Dispose();
+                SettingsManager.Current = previous;
+                Visualizer.ResizeBarList(previousCount);
+                return true;
+            });
+        }
+        Assert.Equal(1, next.Disposals);
+        Assert.False(next.HasHandlers);
     }
 
     [Fact]
@@ -169,6 +220,7 @@ public sealed class VisualizerLifecycleTests
     private sealed class TestInput(int bits = 16) : IWaveIn
     {
         private EventHandler<WaveInEventArgs>? _queued;
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Starts { get; private set; }
         public int Disposals { get; private set; }
         public bool FailOnStart { get; init; }
@@ -185,6 +237,7 @@ public sealed class VisualizerLifecycleTests
             _queued = DataAvailable;
             if (FailOnStart) throw new InvalidOperationException("Device disconnected");
             if (SendOnStart) SendQueuedFrame();
+            Started.TrySetResult();
         }
 
         public void SendQueuedFrame()

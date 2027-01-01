@@ -49,7 +49,8 @@ env:
 jobs:
   build:
     name: 便携版 (${{ matrix.rid }})
-    runs-on: windows-latest
+    # Run the packaged assemblies on the requested CPU, including the ARM64 DWM fallback.
+    runs-on: ${{ matrix.arm64 && inputs.upload_arm64 && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -138,6 +139,41 @@ jobs:
           Get-Item $zip | ForEach-Object {
             "下载后解压，双击 FluentFlyoutLyrics.exe 即可运行（需 .NET 10 桌面运行时）。" |
               Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: 解压并以原生架构验证 SQLite、WPF 主题和取色
+        if: steps.skip.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $rid = '${{ matrix.rid }}'
+          function Assert-NativeExit([string]$step, $output) {
+            if ($LASTEXITCODE -eq 0) { return }
+            $detail = ($output | Select-Object -Last 30) -join ' '
+            Write-Output "::error title=$step ($rid)::$($detail.Replace('%', '%25'))"
+            exit $LASTEXITCODE
+          }
+          $probe = Join-Path $env:RUNNER_TEMP probe
+          $unpacked = Join-Path $env:RUNNER_TEMP portable
+          dotnet build FluentFlyout.Lyrics.Probe.Screenshot/Probe.Screenshot.csproj `
+            -c "$env:CONFIGURATION" -r $rid --self-contained false -p:Platform=${{ matrix.platform }} -o $probe 2>&1 | Tee-Object -Variable buildLog
+          Assert-NativeExit 'Probe build' $buildLog
+          Expand-Archive -LiteralPath "FluentFlyoutLyrics-portable-$rid.zip" -DestinationPath $unpacked
+          # Only inject the probe entry point. Resolve all dependencies from the extracted package.
+          Copy-Item "$probe/Probe.Screenshot.dll" $unpacked
+          dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
+            --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --portable $rid 2>&1 | Tee-Object -Variable probeLog
+          Assert-NativeExit 'Native portable probe' $probeLog
+
+      - name: 验证冷启动、静默重复启动和关闭自启
+        if: github.event_name == 'workflow_dispatch' && steps.skip.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          Write-Host "::notice::Testing $env:RUNNER_ARCH on $env:RUNNER_ENVIRONMENT with PowerShell $($PSVersionTable.PSVersion)"
+          try {
+            ./.github/scripts/Test-PortableStartup.ps1 -Directory (Join-Path $env:RUNNER_TEMP portable)
+          } catch {
+            Write-Host "::error title=Portable startup script::$($_.Exception.Message)"
+            throw
           }
 
       - name: 归档便携版

@@ -192,7 +192,7 @@ internal sealed class LyricsService : ILyricMatchSession, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsCurrentTrack(track)) return false;
         return await Task.Run(() =>
-            _resolvedCache.Store(track, lyrics, LyricSourceSelection.ManualCacheContext), cancellationToken);
+            _resolvedCache.StoreManualSelection(track, lyrics, cancellationToken), cancellationToken);
     }
 
     public async Task<bool> RestoreAutomaticMatchAsync(TrackInfo track, CancellationToken cancellationToken)
@@ -201,7 +201,7 @@ internal sealed class LyricsService : ILyricMatchSession, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsCurrentTrack(track)) return false;
 
-        var removed = await Task.Run(() => _resolvedCache.ForgetManualSelection(track), cancellationToken);
+        var removed = await Task.Run(() => _resolvedCache.ForgetManualSelection(track, cancellationToken), cancellationToken);
         if (removed && IsCurrentTrack(track))
             _syncService.Reset();
         return removed;

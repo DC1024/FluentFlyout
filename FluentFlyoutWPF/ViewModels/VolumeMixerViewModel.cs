@@ -22,7 +22,10 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
-    private MMDevice? _device;
+    private readonly AudioDeviceMonitor _monitor;
+    private IAudioOutput? _device;
+    private bool _syncing;
+    private bool _disposed;
     private DispatcherTimer? _pollTimer;
 
     [ObservableProperty]
@@ -43,12 +46,15 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
     public ObservableCollection<AudioSessionModel> Sessions { get; } = [];
     public event EventHandler? SessionVolumeChanged;
 
-    public VolumeMixerViewModel()
-    {
-        DeviceName = string.Empty;
-        AudioDeviceMonitor.Instance.DefaultDeviceChanged += OnDefaultDeviceChanged;
+    public VolumeMixerViewModel() : this(AudioDeviceMonitor.Instance) { }
 
-        AttachDevice(AudioDeviceMonitor.Instance.GetDefaultRenderDevice());
+    internal VolumeMixerViewModel(AudioDeviceMonitor monitor)
+    {
+        _monitor = monitor;
+        DeviceName = string.Empty;
+        _monitor.DefaultDeviceChanged += OnDefaultDeviceChanged;
+
+        AttachDevice();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _pollTimer.Tick += OnPollTick;
@@ -61,35 +67,48 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
         RefreshSessions();
     }
 
-    private void AttachDevice(MMDevice? device)
+    private void AttachDevice()
     {
-        _device = device;
-
-        if (_device == null)
+        if (_disposed) return;
+        DetachDevice();
+        try
         {
-            DeviceName = string.Empty;
-            EndpointType = AudioEndpointType.Speakers;
-            MasterVolume = 0f;
-            IsMasterMuted = false;
-            ClearSessions();
-            return;
+            _device = _monitor.OpenOutput();
+            if (_device is not null)
+            {
+                DeviceName = _device.Name;
+                EndpointType = _device.EndpointType;
+                SyncMasterFromDevice();
+                RefreshSessions();
+                return;
+            }
         }
-
-        DeviceName = _device.FriendlyName;
-        EndpointType = AudioDeviceMonitor.GetEndpointType(_device);
-        SyncMasterFromDevice();
-        RefreshSessions();
-    }
-
-    private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e)
-    {
-        Logger.Info("Default render device changed, reattaching volume mixer");
-
-        System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+        catch (Exception ex)
         {
-            AttachDevice(AudioDeviceMonitor.Instance.GetDeviceById(e.DeviceId));
-        });
+            Logger.Warn(ex, "Could not attach the current default audio output");
+            DetachDevice();
+        }
+        ResetDisplay();
     }
+
+    private void DetachDevice()
+    {
+        ClearSessions();
+        var previous = _device;
+        _device = null;
+        try { previous?.Dispose(); }
+        catch (Exception ex) { Logger.Warn(ex, "Could not release the previous audio output"); }
+    }
+
+    private void ResetDisplay()
+    {
+        DeviceName = string.Empty;
+        EndpointType = AudioEndpointType.Speakers;
+        MasterVolume = 0f;
+        IsMasterMuted = false;
+    }
+
+    private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e) => AttachDevice();
 
     private void OnSessionVolumeChanged(object? sender, EventArgs e)
     {
@@ -99,7 +118,10 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
     private void ClearSessions()
     {
         foreach (var session in Sessions)
+        {
             session.VolumeChanged -= OnSessionVolumeChanged;
+            session.Dispose();
+        }
 
         Sessions.Clear();
     }
@@ -113,22 +135,27 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
     partial void OnMasterVolumeChanged(float value)
     {
-        if (_device == null) return;
-        _device.AudioEndpointVolume.MasterVolumeLevelScalar = Math.Clamp(value, 0f, 1f);
-        if (MasterVolume == 0f)
+        if (_device == null || _syncing) return;
+        try
         {
-            IsMasterMuted = true;
+            _device.Volume = Math.Clamp(value, 0f, 1f);
+            IsMasterMuted = value <= 0f;
         }
-        else
-        {
-            IsMasterMuted = false;
-        }
+        catch (COMException ex) { DeviceUnavailable(ex); }
     }
 
     partial void OnIsMasterMutedChanged(bool value)
     {
-        if (_device == null) return;
-        _device.AudioEndpointVolume.Mute = value;
+        if (_device == null || _syncing) return;
+        try { _device.Mute = value; }
+        catch (COMException ex) { DeviceUnavailable(ex); }
+    }
+
+    private void DeviceUnavailable(COMException ex)
+    {
+        Logger.Warn(ex, "Audio output unavailable, retrying on the next poll");
+        DetachDevice();
+        ResetDisplay();
     }
 
     public bool TryAdjustMasterVolume(float delta)
@@ -136,7 +163,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
         if (_device == null) return false;
 
         MasterVolume = Math.Clamp(MasterVolume + delta, 0f, 1f);
-        return true;
+        return _device != null;
     }
 
     public bool TryAdjustSessionVolume(int processId, float delta)
@@ -147,7 +174,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
             return false;
 
         session.AdjustVolume(delta);
-        return true;
+        return session.State != AudioSessionState.AudioSessionStateExpired;
     }
 
     public float? GetSessionVolume(int processId)
@@ -170,16 +197,17 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
     {
         if (_device == null) return;
 
-        var vol = _device.AudioEndpointVolume.MasterVolumeLevelScalar;
-        var mute = _device.AudioEndpointVolume.Mute;
-
-        if (MathF.Abs(MasterVolume - vol) > 0.001f)
-            MasterVolume = vol;
-
-        if (IsMasterMuted != mute)
+        _syncing = true;
+        try
+        {
+            var volume = _device.Volume;
+            var mute = _device.Mute;
+            if (MathF.Abs(MasterVolume - volume) > 0.001f) MasterVolume = volume;
             IsMasterMuted = mute;
+        }
+        catch (COMException ex) { DeviceUnavailable(ex); }
+        finally { _syncing = false; }
     }
-
 
     [RelayCommand]
     public void RefreshSessions()
@@ -191,27 +219,33 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
         try
         {
-            // update device reference because previous _device doesn't have updated sessions
-            var updatedDevice = AudioDeviceMonitor.Instance.GetDeviceById(_device.ID) ?? _device;
-            var sessionManager = updatedDevice.AudioSessionManager;
-            var sessions = sessionManager.Sessions;
-
+            var sessions = _device.RefreshSessions();
+            if (sessions == null) return;
             for (int i = 0; i < sessions.Count; i++)
             {
-                var session = sessions[i];
-                AudioSessionState sessionState = session.State;
-                if (sessionState == AudioSessionState.AudioSessionStateExpired) continue;
+                AudioSessionControl? session = sessions[i];
+                try
+                {
+                    var state = session.State;
+                    if (state == AudioSessionState.AudioSessionStateExpired) continue;
+                    int pid = (int)session.GetProcessID;
+                    string name = pid != 0 ? GetSessionDisplayName(session) : "System sounds";
+                    if (name == "FluentFlyout") continue;
 
-                int pid = (int)session.GetProcessID;
-
-                string name = pid != 0 ? GetSessionDisplayName(session) : "System sounds";
-
-                if (name == "FluentFlyout") continue;
-
-                var icon = MediaPlayerData.GetAndCacheProcessIcon(pid, name);
-                var audioSession = new AudioSessionModel(session, name, pid, sessionState, icon);
-                audioSession.VolumeChanged += OnSessionVolumeChanged;
-                Sessions.Add(audioSession);
+                    var icon = MediaPlayerData.GetAndCacheProcessIcon(pid, name);
+                    var model = new AudioSessionModel(session, name, pid, state, icon);
+                    session = null; // The model now owns this session.
+                    model.VolumeChanged += OnSessionVolumeChanged;
+                    Sessions.Add(model);
+                }
+                catch (COMException ex)
+                {
+                    Logger.Debug(ex, "Session expired during enumeration");
+                }
+                finally
+                {
+                    session?.Dispose();
+                }
             }
         }
         catch (Exception ex)
@@ -230,7 +264,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
             uint pid = session.GetProcessID;
             if (pid != 0)
             {
-                var process = Process.GetProcessById((int)pid);
+                using var process = Process.GetProcessById((int)pid);
                 var mainModule = process.MainModule;
 
                 if (mainModule != null)
@@ -258,35 +292,35 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
     public void OnPollTick(object? sender, EventArgs e)
     {
-        try
+        if (_disposed) return;
+        if (_device == null)
         {
-            SyncMasterFromDevice();
-
-            // iterate over a copy: SyncFromDevice can raise VolumeChanged, and its handlers may call RefreshSessions()
-            foreach (var session in Sessions.ToArray())
-            {
-                session.SyncFromDevice();
-            }
+            AttachDevice();
+            return;
         }
-        catch (COMException ex)
+
+        SyncMasterFromDevice();
+        // A tooltip update can refresh the session list during the callback.
+        foreach (var session in Sessions.ToArray())
         {
-            // device invalidated (e.g. disabled/removed); reattach to the current default device
-            Logger.Warn(ex, "Audio device unavailable, reattaching volume mixer");
             try
             {
-                AttachDevice(AudioDeviceMonitor.Instance.GetDefaultRenderDevice());
+                if (session.State != AudioSessionState.AudioSessionStateExpired)
+                {
+                    session.SyncFromDevice();
+                    continue;
+                }
             }
-            catch (Exception attachEx)
-            {
-                Logger.Warn(attachEx, "Failed to reattach audio device");
-                _device = null;
-            }
+            catch (COMException ex) { Logger.Debug(ex, "Audio session unavailable"); }
+            RefreshSessions();
+            break;
         }
     }
 
-
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         if (_pollTimer != null)
         {
             _pollTimer.Tick -= OnPollTick;
@@ -294,9 +328,8 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
             _pollTimer = null;
         }
 
-        AudioDeviceMonitor.Instance.DefaultDeviceChanged -= OnDefaultDeviceChanged;
-
-        ClearSessions();
+        _monitor.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+        DetachDevice();
 
         GC.SuppressFinalize(this);
     }

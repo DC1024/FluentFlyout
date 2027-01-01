@@ -88,6 +88,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--portable", var rid])
+            return PortableProbe.Run(rid);
+
         // --assembly：只跑「整机装配链」那支（见 VerticalWidgetProbe）。
         //
         // 单独一支、而不是并入主矩阵，是为了让 CI 上的失败可归因：

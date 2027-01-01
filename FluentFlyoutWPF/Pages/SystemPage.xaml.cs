@@ -7,6 +7,8 @@ using NLog;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using Windows.ApplicationModel;
 using MessageBox = Wpf.Ui.Controls.MessageBox;
 
 namespace FluentFlyoutWPF.Pages;
@@ -21,25 +23,51 @@ public partial class SystemPage : Page
         UpdateMonitorList();
     }
 
-    private void StartupSwitch_Click(object sender, RoutedEventArgs e)
+    private async void StartupSwitch_Loaded(object sender, RoutedEventArgs e)
     {
-        SetStartup(StartupSwitch.IsChecked ?? false);
-    }
-
-    private void SetStartup(bool enable)
-    {
+        if (!StartupRegistration.IsPackaged) return;
+        StartupSwitch.IsEnabled = false;
         try
         {
-            string? error;
-            bool succeeded = enable
-                ? StartupRegistration.TryEnable(out error)
-                : StartupRegistration.TryDisable(out error);
-
-            if (!succeeded)
-                throw new InvalidOperationException(error ?? "Failed to set startup");
+            var task = await StartupTask.GetAsync(StartupRegistration.TaskId);
+            SettingsManager.Current.Startup = task.State is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
+            StartupSwitch.IsEnabled = task.State is StartupTaskState.Enabled or StartupTaskState.Disabled;
         }
         catch (Exception ex)
         {
+            Logger.Warn(ex, "Could not read Windows startup task");
+        }
+    }
+
+    private async void StartupSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        var binding = StartupSwitch.GetBindingExpression(ToggleButton.IsCheckedProperty);
+        var enable = StartupSwitch.IsChecked == true;
+        StartupSwitch.IsEnabled = false;
+        try
+        {
+            if (StartupRegistration.IsPackaged)
+            {
+                var task = await StartupTask.GetAsync(StartupRegistration.TaskId);
+                if (enable)
+                {
+                    if (await task.RequestEnableAsync() is not (StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy))
+                        throw new InvalidOperationException("Check Windows Startup Apps settings.");
+                }
+                else
+                {
+                    task.Disable();
+                }
+            }
+            else if (StartupRegistration.Current.UpdateRunEntry(enable) is { } error)
+            {
+                throw new InvalidOperationException(error);
+            }
+            binding?.UpdateSource();
+        }
+        catch (Exception ex)
+        {
+            binding?.UpdateTarget();
             MessageBox messageBox = new()
             {
                 Title = "Error",
@@ -48,6 +76,10 @@ public partial class SystemPage : Page
             };
 
             _ = messageBox.ShowDialogAsync();
+        }
+        finally
+        {
+            StartupSwitch.IsEnabled = true;
         }
     }
 

@@ -355,6 +355,8 @@
     <system:String x:Key="MatchNoTrack">请先启用任务栏歌词并播放歌曲。</system:String>
     <system:String x:Key="MatchMissingTitle">请输入歌名。</system:String>
     <system:String x:Key="MatchTrackChanged">播放歌曲已变化，请重新读取当前歌曲。</system:String>
+    <system:String x:Key="MatchNoSources">请先启用至少一个歌词源，再重新搜索。</system:String>
+    <system:String x:Key="MatchSourceFailed">部分或全部歌词源暂时无法响应，请检查网络后重试。</system:String>
     <system:String x:Key="MatchNoResults">未找到匹配结果，请检查已启用的歌词源或修改搜索条件。</system:String>
     <system:String x:Key="MatchSelect">请选择一个结果。末尾数字为匹配分。</system:String>
     <system:String x:Key="MatchWorking">正在处理…</system:String>

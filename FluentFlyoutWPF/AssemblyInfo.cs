@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 
 [assembly: InternalsVisibleTo("FluentFlyout.Lyrics.Tests")]
+[assembly: InternalsVisibleTo("Probe.Screenshot")]
 
 [assembly: ThemeInfo(
     ResourceDictionaryLocation.None,            //where theme specific resource dictionaries are located

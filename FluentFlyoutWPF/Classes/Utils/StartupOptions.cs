@@ -1,6 +1,9 @@
 // Copyright (c) 2024-2026 The FluentFlyout Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Windows.ApplicationModel;
+using Windows.ApplicationModel.Activation;
+
 namespace FluentFlyoutWPF.Classes.Utils;
 
 /// <summary>
@@ -27,7 +30,22 @@ internal static class StartupOptions
     /// 缓存一次即可：命令行在进程生命周期内不会变，而这几个属性会被
     /// 构造函数、单例分支、引导分支反复读。
     /// </summary>
-    private static readonly bool isMinimized = HasFlag(Environment.GetCommandLineArgs());
+    private static readonly bool isMinimized = HasFlag(Environment.GetCommandLineArgs()) || IsStartupTask();
+
+    private static bool IsStartupTask()
+    {
+        if (!StartupRegistration.IsPackaged) return false;
+        try
+        {
+            return AppInstance.GetActivatedEventArgs() is IStartupTaskActivatedEventArgs args &&
+                args.TaskId == StartupRegistration.TaskId;
+        }
+        catch (Exception exception)
+        {
+            NLog.LogManager.GetCurrentClassLogger().Warn(exception, "Could not read startup activation");
+            return false;
+        }
+    }
 
     /// <summary>本次进程是否由开机自启拉起。</summary>
     internal static bool IsMinimized => isMinimized;

@@ -4,47 +4,46 @@
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using System.Runtime.InteropServices;
+using System.Windows.Threading;
 
 namespace FluentFlyoutWPF.Classes;
 
 public class AudioDeviceMonitor : IDisposable
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
-    private static AudioDeviceMonitor? _instance;
-    private static readonly object _instanceLock = new();
+    private static readonly Lazy<AudioDeviceMonitor> Shared = new(() => new AudioDeviceMonitor());
 
     private MMDeviceEnumerator? _deviceEnumerator;
-    private AudioDeviceNotificationClient? _notificationClient;
+    private readonly AudioDeviceNotificationClient _notificationClient;
+    private DefaultDeviceChangedEventArgs? _pending;
+    private volatile bool _disposed;
+
+    internal Dispatcher Dispatcher { get; }
+    internal Func<IAudioOutput?> OpenOutput { get; }
 
     public event EventHandler<DefaultDeviceChangedEventArgs>? DefaultDeviceChanged;
 
-    public static AudioDeviceMonitor Instance
+    public static AudioDeviceMonitor Instance => Shared.Value;
+
+    internal static void Shutdown()
     {
-        get
-        {
-            if (_instance == null)
-            {
-                lock (_instanceLock)
-                {
-                    _instance ??= new AudioDeviceMonitor();
-                }
-            }
-            return _instance;
-        }
+        if (Shared.IsValueCreated) Shared.Value.Dispose();
     }
 
-    private AudioDeviceMonitor()
+    internal AudioDeviceMonitor(Dispatcher dispatcher, AudioDeviceNotificationClient client,
+        Func<IAudioOutput?>? openOutput = null)
     {
-        Initialize();
+        Dispatcher = dispatcher;
+        OpenOutput = openOutput ?? (() => GetDefaultRenderDevice() is { } device ? new AudioOutput(device) : null);
+        _notificationClient = client;
+        _notificationClient.DefaultDeviceChanged += OnDefaultDeviceChanged;
     }
 
-    private void Initialize()
+    private AudioDeviceMonitor() : this(System.Windows.Application.Current.Dispatcher, new AudioDeviceNotificationClient())
     {
         try
         {
             _deviceEnumerator = new MMDeviceEnumerator();
-            _notificationClient = new AudioDeviceNotificationClient();
-            _notificationClient.DefaultDeviceChanged += OnDefaultDeviceChanged;
             _deviceEnumerator.RegisterEndpointNotificationCallback(_notificationClient);
 
             Logger.Info("Audio device monitoring initialized");
@@ -61,8 +60,18 @@ public class AudioDeviceMonitor : IDisposable
         if (e.DataFlow != DataFlow.Render || e.Role != Role.Multimedia)
             return;
 
-        Logger.Info("Default audio output device changed");
-        DefaultDeviceChanged?.Invoke(this, e);
+        // COM can report removal, a null ID and a replacement in quick succession.
+        // Reopen the current default on the UI thread after the callback returns.
+        if (_disposed || Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref _pending, e) != null)
+            return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            var change = Interlocked.Exchange(ref _pending, null);
+            if (_disposed || change == null) return;
+            Logger.Info("Default audio output device changed");
+            DefaultDeviceChanged?.Invoke(this, change);
+        });
     }
 
     public MMDevice? GetDefaultRenderDevice()
@@ -72,6 +81,11 @@ public class AudioDeviceMonitor : IDisposable
             var device = _deviceEnumerator?.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
             Logger.Debug("New device: {0}", device);
             return device;
+        }
+        catch (COMException ex) when (ex.HResult == unchecked((int)0x80070490))
+        {
+            // E_NOTFOUND is expected while all outputs are disconnected.
+            return null;
         }
         catch (Exception ex)
         {
@@ -128,9 +142,12 @@ public class AudioDeviceMonitor : IDisposable
 
     public void Dispose()
     {
-        _notificationClient?.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+        if (_disposed) return;
+        _disposed = true;
+        _notificationClient.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+        DefaultDeviceChanged = null;
 
-        if (_deviceEnumerator != null && _notificationClient != null)
+        if (_deviceEnumerator != null)
         {
             try
             {
@@ -158,8 +175,6 @@ public class AudioDeviceMonitor : IDisposable
             }
         }
 
-        _notificationClient = null;
-
         GC.SuppressFinalize(this);
     }
 }
@@ -169,7 +184,7 @@ public class AudioDeviceNotificationClient : IMMNotificationClient
 {
     public event EventHandler<DefaultDeviceChangedEventArgs>? DefaultDeviceChanged;
 
-    public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
+    public void OnDefaultDeviceChanged(DataFlow flow, Role role, string? defaultDeviceId)
     {
         DefaultDeviceChanged?.Invoke(this, new DefaultDeviceChangedEventArgs(flow, role, defaultDeviceId));
     }
@@ -180,9 +195,9 @@ public class AudioDeviceNotificationClient : IMMNotificationClient
     public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { }
 }
 
-public class DefaultDeviceChangedEventArgs(DataFlow dataFlow, Role role, string deviceId) : EventArgs
+public class DefaultDeviceChangedEventArgs(DataFlow dataFlow, Role role, string? deviceId) : EventArgs
 {
     public DataFlow DataFlow { get; } = dataFlow;
     public Role Role { get; } = role;
-    public string DeviceId { get; } = deviceId;
+    public string? DeviceId { get; } = deviceId;
 }

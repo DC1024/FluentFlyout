@@ -19,6 +19,15 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Wait for media and window initialization before updating portable autostart. Keep the startup
+  switch in sync with Windows and honor minimized launches
+- Follow the latest default audio output, release disconnected sessions and prevent volume
+  polling from changing mute state. Filter duplicate keyboard, headset and shell notifications
+- Cancel pending lyric saves and resets when playback changes. Distinguish disabled or
+  unreachable sources from searches with no matches
+- Treat imported V1 song bindings as manual choices so resetting a song keeps automatic matches
+- Exclude the x64-only Mica helper from ARM64 builds and check native SQLite and theme resources
+  in extracted Windows packages
 - Stop closed settings windows from responding to theme and language changes or finishing delayed navigation
 - Fail the offline lyrics probe when a required adapter or dependency is missing, and honor the ARM64
   option when running verification manually
