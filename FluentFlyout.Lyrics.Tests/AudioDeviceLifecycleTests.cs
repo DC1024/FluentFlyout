@@ -35,6 +35,31 @@ public sealed class AudioDeviceLifecycleTests
     }
 
     [Fact]
+    public void SessionRetryDoesNotCarryOverToAReplacementOrDisposedDevice()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var client = new AudioDeviceNotificationClient();
+            var old = new Output(0.6f, false) { FailedEnumerations = int.MaxValue };
+            var replacement = new Output(0.4f, true);
+            var outputs = new Queue<Output>([old, replacement]);
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, client, outputs.Dequeue);
+            using var mixer = new VolumeMixerViewModel(devices);
+            client.OnDefaultDeviceChanged(DataFlow.Render, Role.Multimedia, "replacement");
+            Drain();
+            mixer.OnPollTick(null, EventArgs.Empty);
+            Assert.Equal(1, old.Disposals);
+            Assert.Equal(1, replacement.Enumerations);
+            Assert.Equal(0.4f, mixer.MasterVolume);
+            mixer.Dispose();
+            mixer.OnPollTick(null, EventArgs.Empty);
+            Assert.Equal(1, replacement.Disposals);
+            Assert.Equal(1, replacement.Enumerations);
+            return true;
+        });
+    }
+
+    [Fact]
     public void DisconnectDuringSessionCleanupStillReleasesRemainingHandlesAndRecovers()
     {
         WpfStaHost.Invoke(() =>
