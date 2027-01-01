@@ -24,11 +24,14 @@ internal static class MediaFlyoutProbe
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
             throw new InvalidOperationException("The flyout test requires a disposable GitHub-hosted runner.");
         // Resolve the packaged application's relative icon and dictionary URIs in this host.
-        Application.ResourceAssembly = typeof(App).Assembly;
+        System.Reflection.Assembly.SetEntryAssembly(typeof(App).Assembly);
         var app = new App();
         app.InitializeComponent();
-        app.Dispatcher.InvokeAsync(() => VerifyAsync(app));
-        return app.Run();
+        var verification = app.Dispatcher.InvokeAsync(() => VerifyAsync(app)).Task.Unwrap();
+        int result = app.Run();
+        if (!verification.IsCompletedSuccessfully)
+            throw new InvalidOperationException("Application exited before completing the flyout checks.", verification.Exception);
+        return result;
     }
 
     private static async Task VerifyAsync(App app)
