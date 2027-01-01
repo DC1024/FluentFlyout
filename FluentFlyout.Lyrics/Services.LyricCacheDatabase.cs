@@ -378,30 +378,16 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 command.Parameters.AddWithValue("$kind", ResolvedKind);
                 bool upgrading = command.ExecuteScalar() is not null;
 
-                // A previous launch may have saved choices while the old file was
-                // damaged. Preserve those rows on retry. Within a V1 file the last
-                // binding for a song still wins.
-                command.CommandText = CreateResetTable;
-                command.ExecuteNonQuery();
-                command.CommandText = """
-                    SELECT cache_key FROM cache_entry WHERE kind = $kind
-                    UNION ALL SELECT cache_key FROM legacy_reset
-                    """;
-                var existing = new HashSet<string>(StringComparer.Ordinal);
-                using (var reader = command.ExecuteReader())
-                {
-                    while (reader.Read())
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        existing.Add(reader.GetString(0));
-                    }
-                }
+                // Most upgrades have no V1 binding file. Avoid scanning the cache
+                // unless there is at least one entry to import.
+                HashSet<string>? existing = null;
                 _legacy.ImportResolved((key, entry) =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (upgrading && !RemoveVerifiedV1Copy(transaction, entry))
                         return;
 
+                    existing ??= ReadPreservedKeys(command, cancellationToken);
                     var normalized = key.ToUpperInvariant();
                     if (!existing.Contains(normalized))
                         Upsert(transaction, normalized, entry);
@@ -421,6 +407,26 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             Volatile.Write(ref _ready, true);
             Log.Warn($"Could not migrate resolved lyrics. The original JSON was retained: {exception.Message}");
         }
+    }
+
+    // Snapshot only keys present before the first import write. This protects
+    // newer saves and pending resets but lets the last V1 binding for a song win.
+    private static HashSet<string> ReadPreservedKeys(SqliteCommand command, CancellationToken cancellationToken)
+    {
+        command.CommandText = CreateResetTable;
+        command.ExecuteNonQuery();
+        command.CommandText = """
+            SELECT cache_key FROM cache_entry WHERE kind = $kind
+            UNION ALL SELECT cache_key FROM legacy_reset
+            """;
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            keys.Add(reader.GetString(0));
+        }
+        return keys;
     }
 
     // Earlier builds imported V1 choices as unscoped matches. Only move a row
