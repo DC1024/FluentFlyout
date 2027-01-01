@@ -3,6 +3,12 @@
 param([Parameter(Mandatory)][string]$Directory)
 
 $ErrorActionPreference = 'Stop'
+$stage = 'prepare profile'
+trap {
+    $message = "Line $($_.InvocationInfo.ScriptLineNumber) during $stage. $($_.Exception.Message)"
+    Write-Host "::error title=Portable startup::$($message.Replace('%', '%25'))"
+    exit 1
+}
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This test requires a disposable GitHub-hosted runner profile.'
 }
@@ -34,6 +40,7 @@ $info.Environment['HTTP_PROXY'] = 'http://127.0.0.1:1'
 $info.Environment['NO_PROXY'] = ''
 $primary = $secondary = $null
 try {
+    $stage = 'cold start'
     $primary = [Diagnostics.Process]::Start($info)
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
@@ -45,6 +52,7 @@ try {
     } while ([DateTime]::UtcNow -lt $deadline)
     if (!$ready) { throw 'The application never completed initialization.' }
 
+    $stage = 'second minimized launch'
     $secondary = [Diagnostics.Process]::Start($info)
     if (!$secondary.WaitForExit(15000) -or $secondary.ExitCode -ne 0) {
         throw 'A duplicate minimized instance did not exit cleanly.'
@@ -58,11 +66,9 @@ try {
     Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK"
 }
 catch {
-    $detail = Get-ChildItem $profileDir -Filter 'logs.*.txt' | Get-Content |
+    $detail = Get-ChildItem $profileDir -Filter 'logs.*.txt' | Get-Content -ErrorAction SilentlyContinue |
         Select-String 'FATAL|Exception|ERROR' | Select-Object -Last 8
-    $message = "$($_.Exception.Message) $($detail -join ' ')"
-    Write-Output "::error title=Portable startup::$($message.Replace('%', '%25'))"
-    throw
+    throw "$($_.Exception.Message) $($detail -join ' ')"
 }
 finally {
     foreach ($child in @($secondary, $primary)) {

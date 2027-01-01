@@ -167,7 +167,14 @@ jobs:
       - name: 验证冷启动、静默重复启动和关闭自启
         if: github.event_name == 'workflow_dispatch' && steps.skip.outputs.skip != 'true'
         shell: pwsh
-        run: ./.github/scripts/Test-PortableStartup.ps1 -Directory (Join-Path $env:RUNNER_TEMP portable)
+        run: |
+          Write-Host "::notice::Testing $env:RUNNER_ARCH on $env:RUNNER_ENVIRONMENT with PowerShell $($PSVersionTable.PSVersion)"
+          try {
+            ./.github/scripts/Test-PortableStartup.ps1 -Directory (Join-Path $env:RUNNER_TEMP portable)
+          } catch {
+            Write-Host "::error title=Portable startup script::$($_.Exception.Message)"
+            throw
+          }
 
       - name: 归档便携版
         if: steps.skip.outputs.skip != 'true'
