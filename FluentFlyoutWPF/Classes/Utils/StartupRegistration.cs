@@ -15,100 +15,50 @@ namespace FluentFlyoutWPF.Classes.Utils;
 /// 各写一份、写法还不一致（一个只写不清、一个写前查路径），是同一个缺陷的两个入口。
 /// </para>
 /// </summary>
-internal static class StartupRegistration
+internal sealed class StartupRegistration(string runKeyPath, string? executablePath, bool packaged)
 {
     private const string RunKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "FluentFlyout";
+    internal const string TaskId = "FluentFlyoutStartup";
 
-    /// <summary>
-    /// 当前进程是否跑在 MSIX 包里。打包环境下 <c>Package.Current</c> 可用，
-    /// 未打包会抛 <see cref="InvalidOperationException"/>（0x80073D54）——这是判断
-    /// 「是否打包」最可靠的方式，比看 exe 路径里有没有 <c>WindowsApps</c> 稳。
-    /// </summary>
-    private static readonly bool isPackaged = DetectPackaged();
+    internal static bool IsPackaged { get; } = DetectPackaged();
+    internal static StartupRegistration Current { get; } = new(RunKeyPath, Environment.ProcessPath, IsPackaged);
 
-    internal static bool IsPackaged => isPackaged;
-
-    /// <summary>
-    /// 登记开机自启。返回 <c>false</c> 表示**确实想写但没写成**，<paramref name="error"/> 带原因。
-    ///
-    /// <para>
-    /// 打包版直接返回 <c>true</c> 且**不写** Run 键：MSIX 清单里已经声明了
-    /// <c>windows.startupTask</c>（TaskId=<c>FluentFlyoutStartup</c>），系统会在登录时拉起它。
-    /// 再从 Run 键补一条，等于让同一个应用登录时启动两次——第二份抢单例互斥量失败后
-    /// 会请求已有实例「打开设置窗口」，这就是「开机莫名弹出设置窗口」的成因。
-    /// </para>
-    /// </summary>
-    internal static bool TryEnable(out string? error)
+    // A failed launch must not register a broken executable for the next logon.
+    // Re-read the switch after asynchronous startup in case the user disabled it.
+    internal async Task<string?> RefreshAfterStartupAsync(Task initialization, Func<bool> shouldRegister)
     {
-        error = null;
-
-        if (isPackaged)
-        {
-            // 打包版由 windows.startupTask 负责，不用 Run 键。顺手把旧版本
-            // （2.16.0.0 及更早）留下的那条清掉——它指向 WindowsApps 下的
-            // exe，被直接拉起时是「未打包」身份，走的是另一份 %APPDATA%，
-            // 与 startupTask 拉起的那份抢同一个单例互斥量，正是弹窗的来源。
-            _ = TryDisable(out _);
-            return true;
-        }
-
-        string? executablePath = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(executablePath) || !File.Exists(executablePath))
-        {
-            error = "Application executable not found";
-            return false;
-        }
-
-        try
-        {
-            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-            if (key == null)
-            {
-                error = @"Cannot open HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-                return false;
-            }
-
-            key.SetValue(ValueName, StartupOptions.BuildAutostartCommandLine(executablePath));
-            return true;
-        }
-        catch (Exception exception)
-        {
-            error = exception.Message;
-            return false;
-        }
+        await initialization;
+        return shouldRegister() ? UpdateRunEntry(enable: true) : null;
     }
 
-    /// <summary>
-    /// 撤销开机自启。
-    ///
-    /// <para>
-    /// 打包版也照旧清一遍 Run 键：旧版本（含 2.16.0.0）在打包环境下也会写这一条，
-    /// 留着就是一条多余的启动入口，正好借用户关开关时清掉。
-    /// </para>
-    /// </summary>
-    internal static bool TryDisable(out string? error)
+    // MSIX already has a startupTask. Never enable it automatically or duplicate
+    // it in Run. Remove only the old FluentFlyout value left by earlier versions.
+    internal string? UpdateRunEntry(bool enable)
     {
-        error = null;
-
         try
         {
-            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-            if (key == null)
+            if (packaged || !enable)
             {
-                error = @"Cannot open HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-                return false;
+                using var existing = Registry.CurrentUser.OpenSubKey(runKeyPath, writable: true);
+                existing?.DeleteValue(ValueName, throwOnMissingValue: false);
+                return null;
             }
 
-            if (key.GetValue(ValueName) != null)
-                key.DeleteValue(ValueName, throwOnMissingValue: false);
+            if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath) ||
+                !string.Equals(Path.GetExtension(executablePath), ".exe", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(Path.GetFileName(executablePath), "dotnet.exe", StringComparison.OrdinalIgnoreCase))
+                return "Application executable not found or running via the .NET host";
 
-            return true;
+            string command = StartupOptions.BuildAutostartCommandLine(executablePath);
+            using var key = Registry.CurrentUser.CreateSubKey(runKeyPath, writable: true);
+            if (key.GetValue(ValueName) as string != command)
+                key.SetValue(ValueName, command, RegistryValueKind.String);
+            return null;
         }
         catch (Exception exception)
         {
-            error = exception.Message;
-            return false;
+            return exception.Message;
         }
     }
 

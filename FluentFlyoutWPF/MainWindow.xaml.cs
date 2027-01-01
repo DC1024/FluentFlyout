@@ -211,15 +211,6 @@ public partial class MainWindow : MicaWindow
         // RestoreSettings may replace SettingsManager.Current instance, so rebind DataContext.
         DataContext = SettingsManager.Current;
 
-        // 每次启动都重写一遍自启项。两个现实原因：用户可能把便携版目录搬了家；
-        // 旧版本（含 2.16.0.0）写进去的是不带 --minimized 的裸路径——
-        // 只要新版跑起来一次，这条旧值就自动升级成带标记的形态。
-        if (SettingsManager.Current.Startup == true)
-        {
-            if (!StartupRegistration.TryEnable(out string? startupError) && startupError != null)
-                Logger.Warn($"Failed to register startup entry: {startupError}");
-        }
-
         // display tray icon if enabled
         if (!SettingsManager.Current.NIconHide)
         {
@@ -1960,7 +1951,18 @@ public partial class MainWindow : MicaWindow
         }
     }
 
+    private bool IsShuttingDown => _isCleaningUp || Dispatcher.HasShutdownStarted;
+
     private async void MicaWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= MicaWindow_Loaded;
+        var error = await StartupRegistration.Current.RefreshAfterStartupAsync(InitializeWindowAsync(),
+            () => !IsShuttingDown && mediaManager.IsStarted && (StartupRegistration.IsPackaged || SettingsManager.Current.Startup));
+        if (error != null)
+            Logger.Warn($"Failed to update startup entry: {error}");
+    }
+
+    private async Task InitializeWindowAsync()
     {
         Hide();
         UpdateUILayout();
@@ -1983,6 +1985,7 @@ public partial class MainWindow : MicaWindow
         try
         {
             await LicenseManager.Instance.InitializeAsync();
+            if (IsShuttingDown) return;
 
             // Sync license status from LicenseManager to SettingsManager
             SettingsManager.Current.IsPremiumUnlocked = LicenseManager.Instance.IsPremiumUnlocked;
@@ -1996,8 +1999,9 @@ public partial class MainWindow : MicaWindow
             Logger.Error(ex, "Failed to initialize license");
         }
 
-        // Add the experiments loading here
+        if (IsShuttingDown) return;
         await ExperimentsService.GetExperimentsAsync();
+        if (IsShuttingDown) return;
 
         BitmapHelper.GetDominantColors(1);
         volumeMixerWindow = new VolumeMixerWindow();
