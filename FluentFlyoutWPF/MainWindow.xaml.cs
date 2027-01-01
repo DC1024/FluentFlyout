@@ -62,7 +62,6 @@ public partial class MainWindow : MicaWindow
     private bool _mediaSessionSupportsSeekbar = false; // default off to handle initialization
     private bool _acrylicEnabled = false; // default off to handle initialization
 
-    private readonly SingleInstanceActivation activation = new("FluentFlyout");
     private bool _volumeShortcutKeyDown;
     private NextUpWindow? nextUpWindow = null; // to prevent multiple instances of NextUpWindow
     private (string Session, string Title, string Artist)? lastNextUpTrack;
@@ -167,37 +166,7 @@ public partial class MainWindow : MicaWindow
         };
         _displayRefreshTimer.Tick += DisplayRefreshTimer_Tick;
 
-        if (!activation.IsPrimary) // if another instance is already running, close this one
-        {
-            // 只有「用户主动又启动了一次」才值得把设置窗口叫出来。
-            //
-            // 开机自启拉起的第二份拷贝（--minimized）必须静默退出：MSIX 的
-            // windows.startupTask 与 HKCU\...\Run 可能同时存在，两份都在登录时启动，
-            // 后到的那份若照旧发信号，已有实例就会弹设置窗口——用户看到的就是
-            // 「开机总是弹出来」。用户双击图标那种情况仍然保留原来的弹窗行为。
-            try
-            {
-                activation.SignalExistingInstance(StartupOptions.IsMinimized);
-                Logger.Info("Existing instance detected; minimized launch: {0}. PID={1}.", StartupOptions.IsMinimized, Environment.ProcessId);
-            }
-            catch (Exception ex)
-            {
-                Logger.Error(ex, "Failed to signal existing instance");
-            }
-            activation.Dispose();
-
-            // NLog 的 file target 是 async 的，Environment.Exit 不保证把队列刷盘，
-            // 而上面那行日志恰恰是排查「登录时到底起了几份」时唯一的证据。
-            NLog.LogManager.Flush();
-            Environment.Exit(0);
-        }
-
         Logger.Info("Starting FluentFlyout MainWindow");
-
-        activation.Listen(() => Dispatcher.InvokeAsync(() =>
-        {
-            if (!Dispatcher.HasShutdownStarted) SettingsWindow.ShowInstance();
-        }));
 
         try
         {
@@ -1567,8 +1536,6 @@ public partial class MainWindow : MicaWindow
 
             // restore native volume OSD
             VolumeMixerWindow.ShowVolumeOsd();
-
-            activation.Dispose();
 
             // flush and close NLog
             NLog.LogManager.Shutdown();

@@ -50,10 +50,14 @@ $info.Environment['HTTP_PROXY'] = 'http://127.0.0.1:1'
 $info.Environment['NO_PROXY'] = ''
 $readyMessage = 'Application startup completed. Minimized: True'
 $duplicateMessage = 'Existing instance detected; minimized launch: True'
+$registrationMessage = 'Registered for application restart after an update'
 function Assert-SilentDuplicate([Diagnostics.Process]$Process) {
     if ($Process.ExitCode -ne 0) { throw "Duplicate exited with code $($Process.ExitCode)." }
     if (!(Test-FlyoutLaunchLog $duplicateMessage $Process.Id) -or (Test-FlyoutLaunchLog $readyMessage $Process.Id)) {
         throw "PID $($Process.Id) did not exclusively follow the silent activation path."
+    }
+    if (Test-FlyoutLaunchLog $registrationMessage $Process.Id) {
+        throw "Duplicate PID $($Process.Id) registered for application restart."
     }
 }
 $first = $second = $secondary = $null
@@ -98,9 +102,9 @@ try {
         throw 'The primary instance exited or displayed a window after a minimized launch.'
     }
     if (Test-FlyoutStartupEntry) { throw 'An unwanted logon entry was written.' }
-    $registrations = Get-ChildItem -LiteralPath $profileDir -File -Filter 'logs.*.txt' |
-        Select-String -SimpleMatch 'Registered for application restart after an update'
-    if (@($registrations).Count -ne 1) { throw "Expected one restart registration, got $(@($registrations).Count)." }
+    if (!(Test-FlyoutLaunchLog $registrationMessage $primary.Id)) {
+        throw "Primary PID $($primary.Id) did not register for application restart."
+    }
     Write-Output "::notice::Concurrent $env:RUNNER_ARCH winner $($primary.Id), silent exit $($duplicate.Id) in $electionMs ms, warm duplicate $($secondary.Id), one restart registration"
     Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK (cold $coldMs ms, duplicate $duplicateMs ms)"
 }

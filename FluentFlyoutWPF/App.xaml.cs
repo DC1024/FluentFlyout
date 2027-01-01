@@ -4,6 +4,7 @@
 using FluentFlyout.Classes;
 using FluentFlyout.Classes.Settings;
 using FluentFlyoutWPF.Classes.Services;
+using FluentFlyoutWPF.Classes.Utils;
 using Microsoft.Toolkit.Uwp.Notifications;
 using System.Diagnostics;
 using System.Windows;
@@ -42,13 +43,43 @@ public partial class App : Application
             NLog.LogManager.Flush(); // Ensure logs are written before application dies
         };
 
+        // Elect on the UI thread after the restart hand-off, before either
+        // instance registers with Windows or starts creating the media UI.
+        var activation = new SingleInstanceActivation("FluentFlyout");
+        Exit += (_, _) => activation.Dispose();
+        if (!activation.IsPrimary)
+        {
+            try
+            {
+                // Two logon entries can run together. Only a manual launch
+                // should ask the surviving instance to display settings.
+                activation.SignalExistingInstance(StartupOptions.IsMinimized);
+                Logger.Info("Existing instance detected; minimized launch: {0}. PID={1}.", StartupOptions.IsMinimized, Environment.ProcessId);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Failed to signal existing instance");
+            }
+            NLog.LogManager.Flush();
+            Shutdown();
+            return;
+        }
+
+        // Only the owner gets a startup window. Dispatch any request that
+        // arrived during election after the window has restored its settings.
+        StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
+        activation.Listen(() => Dispatcher.InvokeAsync(() =>
+        {
+            if (!Dispatcher.HasShutdownStarted) SettingsWindow.ShowInstance();
+        }, DispatcherPriority.Loaded));
+
         // Register before asynchronous startup work so Restart Manager can restart the app after an update.
         int restartRegistrationResult = NativeMethods.RegisterApplicationRestart(
-            Classes.Utils.StartupOptions.MinimizedFlag,
+            StartupOptions.MinimizedFlag,
             NativeMethods.RESTART_NO_CRASH | NativeMethods.RESTART_NO_HANG);
         if (restartRegistrationResult == NativeMethods.S_OK)
         {
-            Logger.Info("Registered for application restart after an update");
+            Logger.Info("Registered for application restart after an update. PID={0}.", Environment.ProcessId);
         }
         else
         {
