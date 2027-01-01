@@ -49,7 +49,8 @@ env:
 jobs:
   build:
     name: 便携版 (${{ matrix.rid }})
-    runs-on: windows-latest
+    # Run the packaged assemblies on the requested CPU, including the ARM64 DWM fallback.
+    runs-on: ${{ matrix.arm64 && inputs.upload_arm64 && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -139,6 +140,22 @@ jobs:
             "下载后解压，双击 FluentFlyoutLyrics.exe 即可运行（需 .NET 10 桌面运行时）。" |
               Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           }
+
+      - name: 解压并以原生架构验证 SQLite、WPF 主题和取色
+        if: steps.skip.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $rid = '${{ matrix.rid }}'
+          $probe = Join-Path $env:RUNNER_TEMP probe
+          $unpacked = Join-Path $env:RUNNER_TEMP portable
+          dotnet build FluentFlyout.Lyrics.Probe.Screenshot/Probe.Screenshot.csproj `
+            -c "$env:CONFIGURATION" -r $rid --self-contained false -p:Platform=${{ matrix.platform }} -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath "FluentFlyoutLyrics-portable-$rid.zip" -DestinationPath $unpacked
+          # Only inject the probe entry point. Resolve all dependencies from the extracted package.
+          Copy-Item "$probe/Probe.Screenshot.dll" $unpacked
+          dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
+            --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --portable $rid
 
       - name: 归档便携版
         if: steps.skip.outputs.skip != 'true'
