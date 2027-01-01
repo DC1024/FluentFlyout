@@ -67,9 +67,9 @@ The largest addition. Lyrics replace the title and artist inside the taskbar wid
 
 ### 2. Silent autostart
 
-Upstream has two autostart entries registered at the same time — the MSIX `windows.startupTask` and an `HKCU\...\Run` value — and neither passes an argument that says "this launch came from autostart". The second copy fails to grab the single-instance mutex and signals the first one to open the settings window, so **every boot ends with the settings window on screen**.
+With startup enabled, the portable app updates its Windows logon entry after media and window initialization succeeds. The entry uses `--minimized` so a second sign-in launch exits quietly. A manual launch still opens settings in the existing instance.
 
-This fork passes a `--minimized` flag from the autostart entry, treats a second instance carrying that flag as "exit silently", and stops writing the `Run` value at all when running with packaged identity — the manifest's `startupTask` already covers that case. Double-clicking the icon still opens the settings window, as it should.
+The MSIX version uses the Windows startup task. If Windows has disabled it, check **Settings → Apps → Startup**.
 
 ### 3. Bugs fixed
 
@@ -107,6 +107,8 @@ This fork provides portable test builds. Install the [.NET 10 Desktop Runtime](h
 1. Sign in to GitHub and open the [portable build workflow](https://github.com/DC1024/FluentFlyout/actions/workflows/build-portable.yml). Choose the most recent successful run on `master` and check that its commit includes the changes you need.
 2. Under **Artifacts** at the bottom of the run page, download `FluentFlyoutLyrics-portable-win-x64`.
 3. Extract the download. If it contains `FluentFlyoutLyrics-portable-win-x64.zip`, extract that file too. Keep the folder intact and run `FluentFlyoutLyrics.exe`.
+
+On ARM64, choose a successful manual run that includes `FluentFlyoutLyrics-portable-win-arm64` and install the ARM64 desktop runtime. The ARM64 package uses MicaWPF's built-in Windows color fallback.
 
 Artifacts expire after 30 days. Automatic builds on `master` require a change to the lyrics core, the WPF app or the portable workflow. Maintainers can also start a build manually. If no suitable artifact is available or you need the latest commit, build from source.
 
@@ -155,6 +157,8 @@ All lyrics options are on the **Lyrics** page. The taskbar widget has to be on f
 Automatic matching searches enabled channels in parallel. Priority runs from QQ Music through QQ Music V2, Kugou and NetEase Cloud Music to LRCLIB. Changes apply to the next lookup. The first enabled channel can win immediately at the preferred score.
 
 Final results and saved choices live in `%APPDATA%\FluentFlyout\Lyrics\lyrics-cache-v2.db`. The first use imports compatible JSON results from `%APPDATA%\TaskbarLyrics\database` and keeps the original files.
+
+Choices imported from `user-lyric-bindings-v1.json` apply across source configurations. **Forget choice and match automatically** clears the saved choice for that title and artist. Other songs and automatic matches stay cached. On upgrade, an older unscoped entry is moved only when the original V1 file still matches its metadata and lyric content.
 
 Under **Taskbar Widget**, choose an edge progress bar, a cover progress ring or no progress indicator. **Lock Keys** has its own flyout position. In **Advanced**, you can disable the keyboard hook if media or volume shortcuts conflict with another app.
 
