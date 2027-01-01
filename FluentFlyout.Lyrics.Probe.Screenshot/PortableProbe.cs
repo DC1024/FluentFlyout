@@ -44,11 +44,15 @@ internal static class PortableProbe
         // Load App.xaml without running App.OnStartup, telemetry, global hooks or logon registration.
         var app = new App();
         app.InitializeComponent();
-        app.MainWindow = new Window { ShowInTaskbar = false };
+        // Assign content before creating the HWND. Adding the first logical child
+        // initializes the window style, which can set the creation-only transparency flag.
+        var title = new TextBlock();
+        title.SetResourceReference(TextBlock.TextProperty, "LyricsTitle");
+        app.MainWindow = new Window { ShowInTaskbar = false, WindowStyle = WindowStyle.None, Content = title };
         new WindowInteropHelper(app.MainWindow).EnsureHandle();
         try
         {
-            VerifyLanguageSwitches(app);
+            VerifyLanguageSwitches(app, title);
             foreach (var theme in new[] { 1, 2, 0 })
             {
                 SettingsManager.Current.AppTheme = theme;
@@ -68,7 +72,7 @@ internal static class PortableProbe
         return 0;
     }
 
-    private static void VerifyLanguageSwitches(Application app)
+    private static void VerifyLanguageSwitches(Application app, TextBlock title)
     {
         // Exercise the dictionaries shipped in the extracted package and the
         // same live binding as the flyout, without starting its system hooks.
@@ -76,10 +80,8 @@ internal static class PortableProbe
         var window = app.MainWindow;
         window.DataContext = settings;
         window.SetBinding(FrameworkElement.FlowDirectionProperty, nameof(settings.FlowDirection));
-        var title = new TextBlock();
-        title.SetResourceReference(TextBlock.TextProperty, "LyricsTitle");
-        window.Content = title;
-        var english = title.Text;
+        if (app.TryFindResource("LyricsTitle") is not string english || string.IsNullOrWhiteSpace(english) || title.Text != english)
+            throw new InvalidOperationException("The default English dictionary did not load.");
         int initialCount = app.Resources.MergedDictionaries.Count;
         foreach (var tag in new[] { "fa", "ar", "he", "zh-CN", "en-US" })
         {
@@ -87,11 +89,11 @@ internal static class PortableProbe
             LocalizationManager.ApplyLocalization();
             var direction = tag is "fa" or "ar" or "he" ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             if (window.FlowDirection != direction || string.IsNullOrWhiteSpace(title.Text) ||
+                title.Text != app.TryFindResource("LyricsTitle") as string ||
                 (tag == "fa" && title.Text == english) ||
                 (tag == "en-US" && (title.Text != english || app.Resources.MergedDictionaries.Count != initialCount)))
                 throw new InvalidOperationException($"Portable language switch failed for {tag}.");
         }
-        window.Content = null;
     }
 
     private static void CheckMachine(string name, Machine expected)
