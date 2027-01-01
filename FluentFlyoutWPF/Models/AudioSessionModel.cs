@@ -79,6 +79,19 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
 
     public void AdjustVolume(float delta)
     {
+        if (_disposed || State == AudioSessionState.AudioSessionStateExpired || !float.IsFinite(delta) || delta == 0)
+            return;
+        try
+        {
+            // A relative wheel step needs the player's current volume and mute state.
+            // Only notify the tooltip once, after applying the step.
+            SyncFromDevice(notify: false);
+        }
+        catch (COMException)
+        {
+            State = AudioSessionState.AudioSessionStateExpired;
+            return;
+        }
         Volume = Math.Clamp(Volume + delta, 0f, 1f);
     }
 
@@ -88,7 +101,9 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
     /// <summary>
     /// refreshes Volume and IsMuted from the audio session without pushing changes back
     /// </summary>
-    public void SyncFromDevice()
+    public void SyncFromDevice() => SyncFromDevice(notify: true);
+
+    private void SyncFromDevice(bool notify)
     {
         if (_disposed) return;
         var volume = _control.Volume;
@@ -104,7 +119,7 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
         {
             _syncing = false;
         }
-        if (changed) VolumeChanged?.Invoke(this, EventArgs.Empty);
+        if (changed && notify) VolumeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void Dispose()

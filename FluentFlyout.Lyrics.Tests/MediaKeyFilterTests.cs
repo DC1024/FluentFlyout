@@ -10,8 +10,8 @@ namespace FluentFlyout.Lyrics.Tests;
 public sealed class MediaKeyFilterTests
 {
     [Theory]
-    [InlineData(46, 47)] // APPCOMMAND_MEDIA_PLAY followed by APPCOMMAND_MEDIA_PAUSE
-    [InlineData(47, 46)]
+    [InlineData(APPCOMMAND_MEDIA_PLAY, APPCOMMAND_MEDIA_PAUSE)]
+    [InlineData(APPCOMMAND_MEDIA_PAUSE, APPCOMMAND_MEDIA_PLAY)]
     public void ExplicitHeadsetCommandsRecognizeTheKeyboardEchoButKeepTheOppositeAction(int command, int opposite)
     {
         var filter = new MediaKeyFilter();
@@ -20,6 +20,7 @@ public sealed class MediaKeyFilterTests
         Assert.True(filter.Accept(MediaKeySource.Shell, opposite, 120));
         Assert.True(filter.Accept(MediaKeySource.Keyboard, APPCOMMAND_MEDIA_PLAY_PAUSE, 400));
         Assert.False(filter.Accept(MediaKeySource.Shell, command, 410));
+        Assert.True(filter.Accept(MediaKeySource.Shell, opposite, 420));
         Assert.True(filter.Accept(MediaKeySource.Shell, command, 560));
         Assert.False(filter.Accept(MediaKeySource.Shell, 48, 570)); // Record
     }

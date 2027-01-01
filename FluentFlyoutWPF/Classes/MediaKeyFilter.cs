@@ -28,19 +28,31 @@ internal sealed class MediaKeyFilter
     internal static bool IsVolume(int command) =>
         command is APPCOMMAND_VOLUME_MUTE or APPCOMMAND_VOLUME_DOWN or APPCOMMAND_VOLUME_UP;
 
+    private static bool IsPlayback(int command) =>
+        command is APPCOMMAND_MEDIA_PLAY_PAUSE or APPCOMMAND_MEDIA_PLAY or APPCOMMAND_MEDIA_PAUSE;
+
     internal bool Accept(MediaKeySource source, int command, long now)
     {
-        if (source != MediaKeySource.ExternalVolume && !IsVolume(command) &&
-            command is not (APPCOMMAND_MEDIA_PLAY_PAUSE or APPCOMMAND_MEDIA_NEXTTRACK
-                or APPCOMMAND_MEDIA_PREVIOUSTRACK or APPCOMMAND_MEDIA_STOP))
+        if (source != MediaKeySource.ExternalVolume && !IsVolume(command) && !IsPlayback(command) &&
+            command is not (APPCOMMAND_MEDIA_NEXTTRACK or APPCOMMAND_MEDIA_PREVIOUSTRACK or APPCOMMAND_MEDIA_STOP))
             return false;
 
         // Preserve key repeat and changes of direction. The endpoint event reports
         // a new volume and mute state but cannot identify the hardware command.
-        if (_last is { } last && last.Source != source && now - last.Time < DuplicateWindowMs &&
-            (last.Command == command || (source == MediaKeySource.ExternalVolume && IsVolume(last.Command)) ||
-                (last.Source == MediaKeySource.ExternalVolume && IsVolume(command))))
-            return false;
+        if (_last is { } last && last.Source != source && now - last.Time < DuplicateWindowMs)
+        {
+            // Headsets can send explicit Play or Pause via the shell and a toggle
+            // via the keyboard hook. Pair only one echo so a quick reversal survives.
+            if (IsPlayback(command) && IsPlayback(last.Command) &&
+                (command == APPCOMMAND_MEDIA_PLAY_PAUSE || last.Command == APPCOMMAND_MEDIA_PLAY_PAUSE))
+            {
+                _last = null;
+                return false;
+            }
+            if (last.Command == command || (source == MediaKeySource.ExternalVolume && IsVolume(last.Command)) ||
+                (last.Source == MediaKeySource.ExternalVolume && IsVolume(command)))
+                return false;
+        }
 
         _last = (source, command, now);
         return true;
