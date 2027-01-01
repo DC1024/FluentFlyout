@@ -920,6 +920,7 @@ public partial class MainWindow : MicaWindow
             return;
         }
         if (_isCleaningUp) return;
+        MediaPlayerData.Forget(mediaSession.Id);
         if (!string.IsNullOrEmpty(SettingsManager.Current.PinnedSessionId)
             && SettingsManager.Current.PinnedSessionId == mediaSession.Id)
         {
