@@ -1911,7 +1911,7 @@ public partial class MainWindow : MicaWindow
     {
         Loaded -= MicaWindow_Loaded;
         var error = await StartupRegistration.Current.RefreshAfterStartupAsync(InitializeWindowAsync(),
-            () => !IsShuttingDown && mediaManager.IsStarted && (StartupRegistration.IsPackaged || SettingsManager.Current.Startup));
+            () => IsShuttingDown || !mediaManager.IsStarted ? null : SettingsManager.Current.Startup);
         if (error != null)
             Logger.Warn($"Failed to update startup entry: {error}");
         if (!IsShuttingDown && mediaManager.IsStarted)

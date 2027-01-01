@@ -26,10 +26,11 @@ internal sealed class StartupRegistration(string runKeyPath, string? executableP
 
     // A failed launch must not register a broken executable for the next logon.
     // Re-read the switch after asynchronous startup in case the user disabled it.
-    internal async Task<string?> RefreshAfterStartupAsync(Task initialization, Func<bool> shouldRegister)
+    // A null preference means the window is shutting down or media is unavailable.
+    internal async Task<string?> RefreshAfterStartupAsync(Task initialization, Func<bool?> readPreference)
     {
         await initialization;
-        return shouldRegister() ? UpdateRunEntry(enable: true) : null;
+        return readPreference() is bool enabled ? UpdateRunEntry(enabled) : null;
     }
 
     // MSIX already has a startupTask. Never enable it automatically or duplicate

@@ -71,6 +71,22 @@ public sealed class StartupRegistrationTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportedOptOutClearsAnExistingEntryOnlyAfterSuccessfulInitialization()
+    {
+        var registration = CreateRegistration();
+        Assert.Null(registration.UpdateRunEntry(true));
+        var previous = ReadCommand();
+        Assert.NotNull(previous);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => registration.RefreshAfterStartupAsync(
+            Task.FromException(new InvalidOperationException("Initialization failed")), () => false));
+        Assert.Equal(previous, ReadCommand());
+        Assert.Null(await registration.RefreshAfterStartupAsync(Task.CompletedTask, () => null));
+        Assert.Equal(previous, ReadCommand());
+        Assert.Null(await registration.RefreshAfterStartupAsync(Task.CompletedTask, () => false));
+        Assert.Null(ReadCommand());
+    }
+
+    [Fact]
     public void PackagedLaunchCleansOnlyTheRedundantEntryAndInvalidPathsCannotReplaceIt()
     {
         Assert.Null(CreateRegistration().UpdateRunEntry(true));
