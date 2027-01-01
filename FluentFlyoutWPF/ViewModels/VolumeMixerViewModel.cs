@@ -160,6 +160,10 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
     public bool TryAdjustMasterVolume(float delta)
     {
+        // The hardware buttons can change the endpoint between one-second polls.
+        // If it disappeared, discard this step instead of applying it to a replacement.
+        if (_device == null || !float.IsFinite(delta) || delta == 0) return false;
+        SyncMasterFromDevice();
         if (_device == null) return false;
 
         MasterVolume = Math.Clamp(MasterVolume + delta, 0f, 1f);
@@ -168,6 +172,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
     public bool TryAdjustSessionVolume(int processId, float delta)
     {
+        if (_device == null || !float.IsFinite(delta) || delta == 0) return false;
         var session = FindSession(processId);
 
         if (session == null)

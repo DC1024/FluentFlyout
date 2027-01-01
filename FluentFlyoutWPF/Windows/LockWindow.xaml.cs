@@ -51,7 +51,7 @@ public partial class LockWindow : MicaWindow
             else LockTextBlock.Text = key + " " + (isOn ? FindResource("LockWindow_LockOn").ToString() : FindResource("LockWindow_LockOff").ToString());
 
             LockTextBlock.FontWeight = SettingsManager.Current.LockKeysBoldUi
-                ? SettingsManager.Current.AppLanguage == "zh-CN" || SettingsManager.Current.AppLanguage == "zh-TW"
+                ? LocalizationManager.LanguageCode == "zh"
                     ? FontWeights.Bold
                     : FontWeights.Medium
                 : FontWeights.Normal;
@@ -133,15 +133,7 @@ public partial class LockWindow : MicaWindow
             WindowBlurHelper.DisableBlur(this);
         }
 
-        // lengthen the window width to fit longer translated texts
-        if (LocalizationManager.LanguageCode != "en")
-        {
-            Width = LocalizationManager.maxLength + 56.0; //Max length of the text + extra space for the icon and padding
-        }
-        else
-        {
-            Width = 160; // default width
-        }
+        Width = Math.Max(160, LocalizationManager.maxLength + 56); // icon and padding
 
         setStatus(key, isOn);
 

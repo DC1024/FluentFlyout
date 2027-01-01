@@ -91,6 +91,8 @@ public static partial class NativeMethods
     internal const int APPCOMMAND_MEDIA_PREVIOUSTRACK = 12;
     internal const int APPCOMMAND_MEDIA_STOP = 13;
     internal const int APPCOMMAND_MEDIA_PLAY_PAUSE = 14;
+    internal const int APPCOMMAND_MEDIA_PLAY = 46;
+    internal const int APPCOMMAND_MEDIA_PAUSE = 47;
     internal const int FAPPCOMMAND_KEY = 0x0000;
     internal const int FAPPCOMMAND_OEM = 0x1000;
 

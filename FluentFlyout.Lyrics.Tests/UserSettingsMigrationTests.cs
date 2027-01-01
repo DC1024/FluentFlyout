@@ -127,6 +127,23 @@ public class UserSettingsMigrationTests
         return settings;
     }
 
+    [Theory]
+    [InlineData("retired-language", "system")]
+    [InlineData("", "system")]
+    [InlineData("fa-IR", "fa")]
+    [InlineData("ZH-hAnT", "zh-TW")]
+    [InlineData("zh-SG", "zh-CN")]
+    [InlineData("en-GB", "en-US")]
+    public void AnUnlistedLanguageCannotInvalidateTheRestOfTheProfile(string saved, string expected)
+    {
+        var settings = Deserialize(LegacySettingsXml.Replace("zh-CN", saved));
+        Assert.Equal(expected, settings.AppLanguage);
+        Assert.Equal(expected, settings.SelectedLanguage.Tag);
+        Assert.Contains(settings.SelectedLanguage, settings.LanguageOptions);
+        Assert.Equal(35, settings.TaskbarWidgetScrollingTextSpeed);
+        Assert.True(settings.TaskbarWidgetEnabled);
+    }
+
     [Fact]
     public void LegacySettingsWithoutLyricsFieldsDeserializeSuccessfully()
     {

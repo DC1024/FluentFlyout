@@ -47,6 +47,8 @@ namespace FluentFlyoutWPF.Classes
         private System.Timers.Timer? _captureWatchdog;
         private DateTime _lastDataAvailableUtc = DateTime.MinValue;
         private CancellationTokenSource? _restart;
+        private const int MaxRestartAttempts = 5;
+        private volatile int _attemptsSinceAudio;
 
         private readonly struct BarGeometry
         {
@@ -145,13 +147,18 @@ namespace FluentFlyoutWPF.Classes
             RequestRestart("default audio output device changed");
         }
 
-        private void RequestRestart(string reason, object? watchdog = null)
+        private void RequestRestart(string reason, object? watchdog = null, IWaveIn? stopped = null)
         {
             lock (_lifecycle)
             {
                 if (watchdog is not null && watchdog != _captureWatchdog) return;
-                if (_disposed || _restart is not null || !SettingsManager.Current.TaskbarVisualizerEnabled)
-                    return;
+                if (stopped is not null && stopped != _capture) return;
+                if (_disposed || !SettingsManager.Current.TaskbarVisualizerEnabled) return;
+
+                // A new default, resume or explicit start gets a fresh budget. A
+                // driver that opens and immediately stops must not retry forever.
+                if (stopped is null) _attemptsSinceAudio = 0;
+                if (_restart is not null) return;
 
                 Logger.Info($"Restarting visualizer ({reason})");
                 var request = new CancellationTokenSource();
@@ -170,15 +177,16 @@ namespace FluentFlyoutWPF.Classes
                     StopCapture();
                 }
 
-                for (int attempt = 0; attempt < 5; attempt++)
+                while (_attemptsSinceAudio < MaxRestartAttempts)
                 {
                     await Task.Delay(500, request.Token);
                     lock (_lifecycle)
                     {
                         if (request.IsCancellationRequested || !SettingsManager.Current.TaskbarVisualizerEnabled)
                             return;
+                        _attemptsSinceAudio++;
                         StartCapture();
-                        if (_capture is not null)
+                        if (_capture is not null || _attemptsSinceAudio >= MaxRestartAttempts)
                         {
                             // Allow a new device event as soon as the capture is live.
                             if (_restart == request) _restart = null;
@@ -226,7 +234,10 @@ namespace FluentFlyoutWPF.Classes
         {
             lock (_lifecycle)
             {
+                if (_disposed || _capture is not null || _restart is not null) return;
+                _attemptsSinceAudio = 0;
                 StartCapture();
+                if (_capture is null) RequestRestart("output not ready at startup");
             }
         }
 
@@ -350,6 +361,7 @@ namespace FluentFlyoutWPF.Classes
                     _captureWatchdog is not { } watchdog)
                     return;
 
+                _attemptsSinceAudio = 0;
                 _lastDataAvailableUtc = DateTime.UtcNow;
                 watchdog.Stop();
                 watchdog.Start();
@@ -714,10 +726,14 @@ namespace FluentFlyoutWPF.Classes
 
         private void OnRecordingStopped(object? sender, StoppedEventArgs e)
         {
+            if (sender is not IWaveIn stopped || Bitmap.Dispatcher.HasShutdownStarted) return;
             if (e.Exception != null)
             {
                 Logger.Error(e.Exception, "Visualizer recording stopped due to an error");
             }
+            // StopRecording may wait for this callback. Defer the lifecycle lock,
+            // and check the capture identity again after any intervening switch.
+            Bitmap.Dispatcher.BeginInvoke(() => RequestRestart("recording stopped", stopped: stopped));
         }
 
         public void Dispose()

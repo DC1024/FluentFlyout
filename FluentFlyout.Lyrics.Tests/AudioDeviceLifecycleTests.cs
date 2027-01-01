@@ -15,6 +15,67 @@ namespace FluentFlyout.Lyrics.Tests;
 public sealed class AudioDeviceLifecycleTests
 {
     [Fact]
+    public void WheelAdjustmentsUseTheActualEndpointAndSessionVolumeBetweenPolls()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var output = new Output(0.9f, false);
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), () => output);
+            using var mixer = new VolumeMixerViewModel(devices);
+            output.SetSystemState(0.25f, true);
+            Assert.True(mixer.TryAdjustMasterVolume(0.05f));
+            Assert.Equal(0.30f, output.Volume, 4);
+            Assert.False(output.Mute);
+            Assert.Equal(["volume", "mute"], output.Writes);
+
+            var player = new Output(0.8f, false);
+            using var session = new AudioSessionModel(player, "Player", 10, AudioSessionState.AudioSessionStateActive, null);
+            player.SetSystemState(0.2f, false);
+            session.AdjustVolume(-0.05f);
+            Assert.Equal(0.15f, player.Volume, 4);
+            Assert.Equal(["volume"], player.Writes);
+            return true;
+        });
+    }
+
+    [Fact]
+    public void ExpiredPlayerAndInvalidDeltasNeverWriteAnAudioLevel()
+    {
+        var player = new Output(0.4f, false);
+        using var session = new AudioSessionModel(player, "Player", 10, AudioSessionState.AudioSessionStateActive, null);
+        session.AdjustVolume(float.NaN);
+        session.AdjustVolume(float.PositiveInfinity);
+        session.AdjustVolume(0f);
+        Assert.Empty(player.Writes);
+        player.Disconnected = true;
+        session.AdjustVolume(0.05f);
+        Assert.Equal(AudioSessionState.AudioSessionStateExpired, session.State);
+        Assert.Equal(0.4f, session.Volume);
+        Assert.Empty(player.Writes);
+    }
+
+    [Fact]
+    public void MissingPlayerOrDisconnectedDeviceCannotRedirectAWheelStep()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var output = new Output(0.4f, false);
+            var next = new Output(0.8f, false);
+            var outputs = new Queue<Output>([output, next]);
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), outputs.Dequeue);
+            using var mixer = new VolumeMixerViewModel(devices);
+            Assert.False(mixer.TryAdjustSessionVolume(999, 0.05f));
+            output.Disconnected = true;
+            Assert.False(mixer.TryAdjustMasterVolume(0.05f));
+            mixer.OnPollTick(null, EventArgs.Empty);
+            Assert.Empty(output.Writes);
+            Assert.Empty(next.Writes);
+            Assert.Equal(0.8f, mixer.MasterVolume);
+            return true;
+        });
+    }
+
+    [Fact]
     public void InitialAndSubsequentSessionReadsNeverUnmuteTheDevice()
     {
         var volume = new Output(0.65f, true);

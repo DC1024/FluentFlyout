@@ -19,6 +19,12 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Complete the Persian lyrics and status messages. Switch reading direction and remeasure
+  taskbar text when the language changes. Keep other preferences when a saved language is unavailable
+- Read current system or player volume before applying a wheel step. Recognize dedicated headset
+  Play and Pause commands and clear hover feedback when the visualizer becomes inactive
+- Retry visualizer capture when an output is slow to appear or stops unexpectedly. Limit retries
+  while the device produces no audio buffers
 - Wait for media and window initialization before updating portable autostart. Keep the startup
   switch in sync with Windows and honor minimized launches
 - Follow the latest default audio output, release disconnected sessions and prevent volume

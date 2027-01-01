@@ -27,7 +27,7 @@ namespace FluentFlyout.Classes.Utils
             var formattedText = new FormattedText(
                 text,
                 System.Globalization.CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight,
+                SettingsManager.Current.FlowDirection,
                 GetCurrentTypeface(fontWeight),
                 fontSize,
                 Brushes.Black,

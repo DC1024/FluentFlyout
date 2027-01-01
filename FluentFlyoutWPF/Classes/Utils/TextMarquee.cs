@@ -209,7 +209,7 @@ internal sealed class TextMarquee
         var formattedText = new FormattedText(
                 text,
                 CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight,
+                _textBlock.FlowDirection,
                 typeface,
                 _textBlock.FontSize,
                 Brushes.Black,

@@ -178,7 +178,7 @@ public partial class MainWindow : MicaWindow
             try
             {
                 activation.SignalExistingInstance(StartupOptions.IsMinimized);
-                Logger.Info("Existing instance detected; minimized launch: {0}", StartupOptions.IsMinimized);
+                Logger.Info("Existing instance detected; minimized launch: {0}. PID={1}.", StartupOptions.IsMinimized, Environment.ProcessId);
             }
             catch (Exception ex)
             {
@@ -264,7 +264,6 @@ public partial class MainWindow : MicaWindow
             Logger.Info($"Current version: {SettingsManager.Current.LastKnownVersion}");
 
             Notifications.ShowFirstOrUpdateNotification(previousVersion, SettingsManager.Current.LastKnownVersion);
-            FlowDirection = SettingsManager.Current.FlowDirection;
 
             // check for updates on startup
             _ = CheckForUpdatesOnStartupAsync();
@@ -381,9 +380,9 @@ public partial class MainWindow : MicaWindow
             : null;
     }
 
-    public void AdjustTaskbarVolume(float delta)
+    internal bool TryAdjustTaskbarVolume(float delta)
     {
-        if (volumeMixerWindow?.ViewModel is not { } volumeMixerViewModel) return;
+        if (volumeMixerWindow?.ViewModel is not { } volumeMixerViewModel) return false;
 
         switch (SettingsManager.Current.TaskbarWidgetScrollVolumeMode)
         {
@@ -393,17 +392,15 @@ public partial class MainWindow : MicaWindow
 
                 if (success && SettingsManager.Current.VolumeControlEnabled)
                     volumeMixerWindow?.ShowFlyout();
-                break;
+                return success;
 
             case 2:
-                if (GetActiveMediaSession() is not { } activeSession) return;
+                if (GetActiveMediaSession() is not { } activeSession) return false;
 
                 int? processId = MediaPlayerData.GetAndCacheProcessId(activeSession.Id);
-                if (processId.HasValue)
-                {
-                    volumeMixerViewModel.TryAdjustSessionVolume(processId.Value, delta);
-                }
-                break;
+                return processId.HasValue && volumeMixerViewModel.TryAdjustSessionVolume(processId.Value, delta);
+            default:
+                return false;
         }
     }
 
@@ -1915,7 +1912,7 @@ public partial class MainWindow : MicaWindow
         if (error != null)
             Logger.Warn($"Failed to update startup entry: {error}");
         if (!IsShuttingDown && mediaManager.IsStarted)
-            Logger.Info("Application startup completed. Minimized: {0}", StartupOptions.IsMinimized);
+            Logger.Info("Application startup completed. Minimized: {0}. PID={1}.", StartupOptions.IsMinimized, Environment.ProcessId);
     }
 
     private async Task InitializeWindowAsync()

@@ -393,11 +393,20 @@ public partial class UserSettings : ObservableObject
     [ObservableProperty]
     public partial bool VolumeMixerAcrylicWindowEnabled { get; set; }
 
-    /// <summary>
-    /// User's preferred app language (e.g., "system" for system default)
-    /// </summary>
-    [ObservableProperty]
-    public partial string AppLanguage { get; set; }
+    private string _appLanguage = string.Empty;
+
+    /// <summary>Persist a selectable tag. An unknown locale must not invalidate the rest of settings.xml.</summary>
+    public string AppLanguage
+    {
+        get => _appLanguage;
+        set
+        {
+            var tag = LocalizationManager.DictionaryLanguage(value);
+            var option = LanguageOptions.FirstOrDefault(l => l.Tag == tag) ?? LanguageOptions.First(l => l.Tag == "system");
+            if (SetProperty(ref _appLanguage, option.Tag))
+                SelectedLanguage = option;
+        }
+    }
 
     /// <summary>
     /// Language Options
@@ -615,6 +624,7 @@ public partial class UserSettings : ObservableObject
     /// </summary>
     /// <remarks>For now, this requires Premium and Taskbar Widget to be enabled.</remarks>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInteractWithTaskbarVisualizer))]
     public partial bool TaskbarVisualizerEnabled { get; set; }
 
     // ---- 歌词（P4）----
@@ -831,6 +841,7 @@ public partial class UserSettings : ObservableObject
     /// Whether the visualizer is clickable to open the visualizer settings page.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInteractWithTaskbarVisualizer))]
     public partial bool TaskbarVisualizerClickable { get; set; }
 
     /// <summary>
@@ -838,7 +849,12 @@ public partial class UserSettings : ObservableObject
     /// </summary>
     [XmlIgnore]
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInteractWithTaskbarVisualizer))]
     public partial bool TaskbarVisualizerHasContent { get; set; }
+
+    [XmlIgnore]
+    public bool CanInteractWithTaskbarVisualizer =>
+        TaskbarVisualizerEnabled && TaskbarVisualizerClickable && TaskbarVisualizerHasContent;
 
     /// <summary>
     /// The number of visualizer bars to display.
@@ -1181,15 +1197,9 @@ public partial class UserSettings : ObservableObject
         _initializing = false;
     }
 
-    partial void OnAppLanguageChanged(string oldValue, string newValue)
-    {
-        if (oldValue == newValue) return;
-        SelectedLanguage = LanguageOptions.First(l => l.Tag == newValue);
-    }
-
     partial void OnSelectedLanguageChanged(LanguageOption oldValue, LanguageOption newValue)
     {
-        if (oldValue == newValue || _initializing) return;
+        if (oldValue == newValue || newValue == null || _initializing) return;
         AppLanguage = newValue.Tag;
         LocalizationManager.ApplyLocalization();
     }

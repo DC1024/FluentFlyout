@@ -162,6 +162,10 @@ Choices imported from `user-lyric-bindings-v1.json` apply across source configur
 
 Under **Taskbar Widget**, choose an edge progress bar, a cover progress ring or no progress indicator. **Lock Keys** has its own flyout position. In **Advanced**, you can disable the keyboard hook if media or volume shortcuts conflict with another app.
 
+The mouse wheel can adjust system volume or the active player. In player mode, scrolling leaves system volume unchanged if the player's audio session is unavailable.
+
+Persian, Arabic and Hebrew use a right-to-left layout. Missing translations fall back to English. If an imported language is no longer supported, the app follows the system language and keeps the rest of your preferences.
+
 ## Relationship with upstream
 
 - The original app comes from [unchihugo/FluentFlyout](https://github.com/unchihugo/FluentFlyout).
