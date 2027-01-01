@@ -14,25 +14,25 @@ using MediaPlayer = Windows.Media.Playback.MediaPlayer;
 namespace FluentFlyout.Lyrics.Probe.Screenshot;
 
 /// <summary>Exercise the packaged window in the disposable, offline profile prepared by Test-PortableStartup.</summary>
-internal sealed class MediaFlyoutProbe : App
+internal static class MediaFlyoutProbe
 {
     internal static int RunWindow()
     {
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
             throw new InvalidOperationException("The flyout test requires a disposable GitHub-hosted runner.");
-        var app = new MediaFlyoutProbe();
+        var app = new App();
         app.InitializeComponent();
+        app.Dispatcher.InvokeAsync(() => VerifyAsync(app));
         return app.Run();
     }
 
-    protected override async void OnStartup(StartupEventArgs e)
+    private static async Task VerifyAsync(App app)
     {
         try
         {
-            var window = new MainWindow();
-            MainWindow = window;
-            window.Show();
-            await UntilAsync(() => window.taskbarWindow != null && window.mediaManager.IsStarted, "initialize the media window");
+            await UntilAsync(() => app.MainWindow is MainWindow { taskbarWindow: not null, mediaManager.IsStarted: true },
+                "initialize the media window");
+            var window = (MainWindow)app.MainWindow;
             var settings = SettingsManager.Current;
             settings.MediaFlyoutAlwaysDisplay = true;
             settings.PlayerInfoEnabled = true;
@@ -65,12 +65,12 @@ internal sealed class MediaFlyoutProbe : App
                     throw new InvalidOperationException("Stale artwork, player or seek target after session loss.");
             }
             Console.WriteLine("::notice::WPF normal and compact close buttons and media cleanup OK");
-            Shutdown(0);
+            app.Shutdown(0);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine(ex);
-            Shutdown(1);
+            app.Shutdown(1);
         }
     }
 

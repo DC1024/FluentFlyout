@@ -67,7 +67,8 @@ public partial class App : Application
 
         // Only the owner gets a startup window. Dispatch any request that
         // arrived during election after the window has restored its settings.
-        StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
+        // The WPF resources belong to the app even when a separate host loads it.
+        StartupUri = new Uri($"/{typeof(App).Assembly.GetName().Name};component/MainWindow.xaml", UriKind.Relative);
         activation.Listen(() => Dispatcher.InvokeAsync(() =>
         {
             if (!Dispatcher.HasShutdownStarted) SettingsWindow.ShowInstance();
