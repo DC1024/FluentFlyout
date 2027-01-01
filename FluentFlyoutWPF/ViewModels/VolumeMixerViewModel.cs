@@ -25,6 +25,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
     private readonly AudioDeviceMonitor _monitor;
     private IAudioOutput? _device;
     private bool _syncing;
+    private bool _retrySessionRefresh;
     private bool _disposed;
     private DispatcherTimer? _pollTimer;
 
@@ -93,6 +94,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
     private void DetachDevice()
     {
+        _retrySessionRefresh = false;
         ClearSessions();
         var previous = _device;
         _device = null;
@@ -120,12 +122,19 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
         foreach (var session in Sessions)
         {
             session.VolumeChanged -= OnSessionVolumeChanged;
-            session.Dispose();
+            ReleaseSession(session);
         }
 
         Sessions.Clear();
     }
 
+    private static void ReleaseSession(IDisposable session)
+    {
+        // An endpoint may disappear between enumeration and release. Do not
+        // leave the remaining sessions attached to an invalid endpoint.
+        try { session.Dispose(); }
+        catch (COMException ex) { Logger.Debug(ex, "Audio session disappeared during cleanup"); }
+    }
 
     [RelayCommand]
     private void ToggleMasterMute() => IsMasterMuted = !IsMasterMuted;
@@ -217,6 +226,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void RefreshSessions()
     {
+        _retrySessionRefresh = false;
         ClearSessions();
 
         if (_device == null)
@@ -249,9 +259,16 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
                 }
                 finally
                 {
-                    session?.Dispose();
+                    if (session != null) ReleaseSession(session);
                 }
             }
+        }
+        catch (COMException ex)
+        {
+            // The endpoint can report its volume before its session manager
+            // is ready. Retry only the failed enumeration on the next poll.
+            _retrySessionRefresh = true;
+            Logger.Debug(ex, "Audio session enumeration temporarily unavailable");
         }
         catch (Exception ex)
         {
@@ -305,6 +322,12 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
         }
 
         SyncMasterFromDevice();
+        if (_retrySessionRefresh)
+        {
+            RefreshSessions();
+            return;
+        }
+
         // A tooltip update can refresh the session list during the callback.
         foreach (var session in Sessions.ToArray())
         {

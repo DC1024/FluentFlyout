@@ -16,6 +16,7 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
     private readonly IAudioVolume _control;
     private bool _syncing;
     private bool _disposed;
+    private bool IsUnavailable => _disposed || State == AudioSessionState.AudioSessionStateExpired;
 
     [ObservableProperty]
     public partial string DisplayName { get; set; }
@@ -55,7 +56,7 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
 
     partial void OnVolumeChanged(float value)
     {
-        if (_disposed || _syncing) return;
+        if (_syncing || IsUnavailable) return;
         try
         {
             _control.Volume = Math.Clamp(value, 0f, 1f);
@@ -72,14 +73,14 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
 
     partial void OnIsMutedChanged(bool value)
     {
-        if (_disposed || _syncing) return;
+        if (_syncing || IsUnavailable) return;
         try { _control.Mute = value; }
         catch (COMException) { State = AudioSessionState.AudioSessionStateExpired; }
     }
 
     public void AdjustVolume(float delta)
     {
-        if (_disposed || State == AudioSessionState.AudioSessionStateExpired || !float.IsFinite(delta) || delta == 0)
+        if (IsUnavailable || !float.IsFinite(delta) || delta == 0)
             return;
         try
         {
@@ -105,7 +106,7 @@ public partial class AudioSessionModel : ObservableObject, IDisposable
 
     private void SyncFromDevice(bool notify)
     {
-        if (_disposed) return;
+        if (IsUnavailable) return;
         var volume = _control.Volume;
         var mute = _control.Mute;
         var changed = MathF.Abs(Volume - volume) > 0.001f;

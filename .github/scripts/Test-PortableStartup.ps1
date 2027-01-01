@@ -48,20 +48,43 @@ $info.ArgumentList.Add('--minimized')
 $info.Environment['HTTPS_PROXY'] = 'http://127.0.0.1:1'
 $info.Environment['HTTP_PROXY'] = 'http://127.0.0.1:1'
 $info.Environment['NO_PROXY'] = ''
-$primary = $secondary = $null
+$readyMessage = 'Application startup completed. Minimized: True'
+$duplicateMessage = 'Existing instance detected; minimized launch: True'
+$registrationMessage = 'Registered for application restart after an update'
+function Assert-Duplicate([Diagnostics.Process]$Process, [bool]$Minimized) {
+    if ($Process.ExitCode -ne 0) { throw "Duplicate exited with code $($Process.ExitCode)." }
+    if (!(Test-FlyoutLaunchLog "Existing instance detected; minimized launch: $Minimized" $Process.Id) -or
+        (Test-FlyoutLaunchLog "Application startup completed. Minimized: $Minimized" $Process.Id)) {
+        throw "PID $($Process.Id) did not follow the expected duplicate path (minimized=$Minimized)."
+    }
+    if (Test-FlyoutLaunchLog $registrationMessage $Process.Id) {
+        throw "Duplicate PID $($Process.Id) registered for application restart."
+    }
+}
+$first = $second = $secondary = $manual = $null
 try {
-    $stage = 'cold start'
+    # Start both apphosts before waiting for any readiness signal. The second
+    # process may win the mutex, especially on a busy ARM64 runner.
+    $stage = 'concurrent cold start'
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $primary = [Diagnostics.Process]::Start($info)
-    $readyMessage = 'Application startup completed. Minimized: True'
-    $duplicateMessage = 'Existing instance detected; minimized launch: True'
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $first = [Diagnostics.Process]::Start($info)
+    $second = [Diagnostics.Process]::Start($info)
+    while (!$first.HasExited -and !$second.HasExited) {
+        if ($timer.ElapsedMilliseconds -ge 15000) { throw 'Neither concurrent instance exited within 15 seconds.' }
+        Start-Sleep -Milliseconds 100
+    }
+    $electionMs = $timer.ElapsedMilliseconds
+    if ($first.HasExited) { $primary = $second; $duplicate = $first }
+    else { $primary = $first; $duplicate = $second }
+    Assert-Duplicate $duplicate $true
+
+    $stage = 'primary initialization'
     do {
         if ($primary.HasExited) { throw "Cold start failed with exit code $($primary.ExitCode)." }
         $ready = Test-FlyoutLaunchLog $readyMessage $primary.Id
         if ($ready) { break }
         Start-Sleep -Milliseconds 250
-    } while ([DateTime]::UtcNow -lt $deadline)
+    } while ($timer.ElapsedMilliseconds -lt 45000)
     if (!$ready) { throw 'The application never completed initialization.' }
     $coldMs = $timer.ElapsedMilliseconds
 
@@ -72,21 +95,35 @@ try {
         throw "Duplicate launch timed out after $($timer.ElapsedMilliseconds) ms. Cold start took $coldMs ms."
     }
     $duplicateMs = $timer.ElapsedMilliseconds
-    if ($secondary.ExitCode -ne 0) {
-        throw "Duplicate exited with code $($secondary.ExitCode) after $duplicateMs ms. Cold start took $coldMs ms."
-    }
-    if (!(Test-FlyoutLaunchLog $duplicateMessage $secondary.Id)) {
-        throw 'No confirmation that the duplicate followed the silent activation path.'
-    }
-    if ((Test-FlyoutLaunchLog $readyMessage $secondary.Id) -or (Test-FlyoutLaunchLog $duplicateMessage $primary.Id)) {
-        throw 'The primary and duplicate launch paths were not exclusive.'
-    }
+    Assert-Duplicate $secondary $true
+    if (Test-FlyoutLaunchLog $duplicateMessage $primary.Id) { throw 'Primary also logged a duplicate activation.' }
     Start-Sleep -Milliseconds 750
     $primary.Refresh()
     if ($primary.HasExited -or $primary.MainWindowHandle -ne [IntPtr]::Zero) {
         throw 'The primary instance exited or displayed a window after a minimized launch.'
     }
     if (Test-FlyoutStartupEntry) { throw 'An unwanted logon entry was written.' }
+    if (!(Test-FlyoutLaunchLog $registrationMessage $primary.Id)) {
+        throw "Primary PID $($primary.Id) did not register for application restart."
+    }
+
+    # An explicit double-click must still reach the listener on the same primary.
+    $stage = 'manual activation'
+    $info.ArgumentList.Clear()
+    $manual = [Diagnostics.Process]::Start($info)
+    if (!$manual.WaitForExit(15000)) { throw 'Manual duplicate did not exit within 15 seconds.' }
+    Assert-Duplicate $manual $false
+    $timer.Restart()
+    do {
+        $primary.Refresh()
+        if ($primary.HasExited) { throw 'Manual activation terminated the original instance.' }
+        if ($primary.MainWindowHandle -ne [IntPtr]::Zero -and $primary.MainWindowTitle -eq 'FluentFlyout Lyrics') { break }
+        if ($timer.ElapsedMilliseconds -ge 15000) { throw 'The primary did not display the settings window.' }
+        Start-Sleep -Milliseconds 100
+    } while ($true)
+    if (Test-FlyoutStartupEntry) { throw 'Opening settings enabled an unwanted logon entry.' }
+    Write-Output "::notice::Manual launch $($manual.Id) opened settings on primary $($primary.Id)"
+    Write-Output "::notice::Concurrent $env:RUNNER_ARCH winner $($primary.Id), silent exit $($duplicate.Id) in $electionMs ms, warm duplicate $($secondary.Id), one restart registration"
     Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK (cold $coldMs ms, duplicate $duplicateMs ms)"
 }
 catch {
@@ -96,9 +133,9 @@ catch {
     throw "$($_.Exception.Message) $($detail -join ' ')"
 }
 finally {
-    foreach ($child in @($secondary, $primary)) {
+    foreach ($child in @($manual, $secondary, $second, $first)) {
         if ($null -eq $child) { continue }
-        if (!$child.HasExited) { $child.Kill() }
+        if (!$child.HasExited) { $child.Kill(); $child.WaitForExit() }
         $child.Dispose()
     }
 }

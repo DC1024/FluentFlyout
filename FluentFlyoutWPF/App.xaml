@@ -3,7 +3,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:FluentFlyoutWPF"
              xmlns:classes="clr-namespace:FluentFlyout.Classes"
-             StartupUri="MainWindow.xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              xmlns:mica="clr-namespace:MicaWPF.Styles;assembly=MicaWPF"
              xmlns:converters="clr-namespace:FluentFlyoutWPF.Classes.Converters"
