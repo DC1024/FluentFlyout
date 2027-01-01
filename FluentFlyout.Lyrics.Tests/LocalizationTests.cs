@@ -1,8 +1,9 @@
 // Copyright (c) 2026 The FluentFlyout Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using FluentFlyout.Classes;
+using System.Globalization;
 using System.Windows;
+using FluentFlyout.Classes;
 using Xunit;
 
 namespace FluentFlyout.Lyrics.Tests;
@@ -19,7 +20,7 @@ public sealed class LocalizationTests
         Assert.Equal(expected, LocalizationManager.GetFlowDirection(language));
 
     [Fact]
-    public void SupportedDictionariesLoadAlongsideTheDefaultLyricStrings()
+    public void EverySupportedLanguageResolvesAllEnglishKeysAndPreservesFormatArguments()
     {
         WpfStaHost.Invoke(() =>
         {
@@ -30,22 +31,43 @@ public sealed class LocalizationTests
             {
                 var localized = Load(language);
                 var resources = new ResourceDictionary { MergedDictionaries = { fallback, localized } };
-                Assert.False(string.IsNullOrWhiteSpace(resources["LyricsTitle"] as string), language);
-                Assert.False(string.IsNullOrWhiteSpace(resources["MatchTrackChanged"] as string), language);
-                if (language is "zh-CN" or "fa")
+                foreach (string key in fallback.Keys)
                 {
-                    Assert.NotNull(localized["TaskbarWidgetSeekbarModeCoverProgress"]);
-                    Assert.NotNull(localized["KeyboardHookFlyoutActivationTitle"]);
+                    var english = Assert.IsType<string>(fallback[key]);
+                    var resolved = Assert.IsType<string>(resources[key]);
+                    Assert.False(string.IsNullOrWhiteSpace(resolved), $"{language}/{key}");
+                    Assert.Equal(localized[key] as string ?? english, resolved);
+                    if (english.Contains('{') || resolved.Contains('{'))
+                    {
+                        var expected = string.Format(CultureInfo.InvariantCulture, english, "first-argument", "second-argument");
+                        var formatted = string.Format(CultureInfo.InvariantCulture, resolved, "first-argument", "second-argument");
+                        Assert.Equal(expected.Contains("first-argument"), formatted.Contains("first-argument"));
+                        Assert.Equal(expected.Contains("second-argument"), formatted.Contains("second-argument"));
+                    }
                 }
             }
             return true;
         });
+    }
 
-        static ResourceDictionary Load(string language)
+    [Theory]
+    [InlineData("fa")]
+    [InlineData("zh-CN")]
+    public void PersianAndSimplifiedChineseHaveCompleteDictionaries(string language)
+    {
+        WpfStaHost.Invoke(() =>
         {
-            var assembly = typeof(LocalizationManager).Assembly.GetName().Name;
-            var uri = new Uri($"/{assembly};component/Resources/Localization/Dictionary-{language}.xaml", UriKind.Relative);
-            return (ResourceDictionary)Application.LoadComponent(uri);
-        }
+            var english = Load("en-US");
+            var localized = Load(language);
+            Assert.DoesNotContain(english.Keys.Cast<string>(), key => string.IsNullOrWhiteSpace(localized[key] as string));
+            return true;
+        });
+    }
+
+    private static ResourceDictionary Load(string language)
+    {
+        var assembly = typeof(LocalizationManager).Assembly.GetName().Name;
+        var uri = new Uri($"/{assembly};component/Resources/Localization/Dictionary-{language}.xaml", UriKind.Relative);
+        return (ResourceDictionary)Application.LoadComponent(uri);
     }
 }
