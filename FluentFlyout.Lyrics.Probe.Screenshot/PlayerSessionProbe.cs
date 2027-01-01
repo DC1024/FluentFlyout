@@ -105,6 +105,11 @@ internal static class PlayerSessionProbe
                 int? target = MediaPlayerData.GetAndCacheProcessId(executable);
                 if (target != peer.Id)
                     throw new InvalidOperationException($"Launch {launch + 1}: expected player PID {peer.Id}, got {target?.ToString() ?? "none"}.");
+                var (name, icon) = MediaPlayerData.GetAndCacheMediaPlayerData(executable);
+                var description = FileVersionInfo.GetVersionInfo(start.FileName).FileDescription;
+                string expected = string.IsNullOrWhiteSpace(description) ? Path.GetFileNameWithoutExtension(executable) : description;
+                if (name != expected || icon == null || !ReferenceEquals(icon, MediaPlayerData.GetAndCacheProcessIcon(peer.Id)))
+                    throw new InvalidOperationException("Displayed player name or icon did not match the active executable.");
             }
             finally
             {

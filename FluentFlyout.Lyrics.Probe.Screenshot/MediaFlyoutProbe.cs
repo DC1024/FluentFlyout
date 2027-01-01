@@ -46,6 +46,7 @@ internal static class MediaFlyoutProbe
             settings.MediaFlyoutAlwaysDisplay = true;
             settings.PlayerInfoEnabled = true;
             settings.MediaFlyoutEnabled = true;
+            settings.FlyoutAnimationSpeed = 1;
             foreach (bool compact in new[] { false, true })
             {
                 settings.CompactLayout = compact;
@@ -56,9 +57,13 @@ internal static class MediaFlyoutProbe
                     await UntilAsync(() => window.GetActiveMediaSession() != null, "receive the media session");
                     window.ShowMediaFlyout();
                     await UntilAsync(() => window.IsVisible && window.SongTitle.Text == title, "show " + title);
+                    await CheckDismissalAsync(window, title);
+
                     // Put a non-null image in every slot, including currently hidden styles.
                     var cover = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[4], 4);
                     window.BackgroundImageStyle1.Source = window.BackgroundImageStyle2.Source = window.BackgroundImageStyle3.Source = cover;
+                    window.MediaIdIcon.Source = window.SongImage.ImageSource = cover;
+                    window.MediaId.Text = "Previous player";
                     player.SystemMediaTransportControls.IsEnabled = false;
                 }
 
@@ -75,6 +80,7 @@ internal static class MediaFlyoutProbe
                     window.MediaIdIcon.Source != null || window.SongImage.ImageSource != null || window.Seekbar.IsEnabled)
                     throw new InvalidOperationException("Stale artwork, player or seek target after session loss.");
             }
+            Console.WriteLine("::notice::Disabled flyout dismissal and reopening during close animation OK");
             Console.WriteLine("::notice::WPF normal and compact close buttons and media cleanup OK");
             app.Shutdown(0);
         }
@@ -83,6 +89,24 @@ internal static class MediaFlyoutProbe
             Console.Error.WriteLine(ex);
             app.Shutdown(1);
         }
+    }
+
+    private static async Task CheckDismissalAsync(MainWindow window, string title)
+    {
+        var settings = SettingsManager.Current;
+        settings.MediaFlyoutEnabled = false;
+        window.ShowMediaFlyout(toggleMode: true);
+        await UntilAsync(() => !window.IsVisible, "dismiss the disabled flyout");
+        window.ShowMediaFlyout(toggleMode: true);
+        if (window.IsVisible) throw new InvalidOperationException("Reopened a disabled flyout.");
+
+        settings.MediaFlyoutEnabled = true;
+        window.ShowMediaFlyout();
+        window.ShowMediaFlyout(toggleMode: true);
+        window.ShowMediaFlyout();
+        await Task.Delay(MainWindow.getDuration() + 100);
+        if (!window.IsVisible || window.SongTitle.Text != title)
+            throw new InvalidOperationException("A previous close animation hid the reopened flyout.");
     }
 
     private static void VerifyLinks(MainWindow window)
