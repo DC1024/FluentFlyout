@@ -88,6 +88,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--media-flyout", "--minimized"])
+            return MediaFlyoutProbe.RunWindow();
+
         if (args is ["--publish-fixture", var marker])
         {
             PlayerSessionProbe.RunPeer(marker);

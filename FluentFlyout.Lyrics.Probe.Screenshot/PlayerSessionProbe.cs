@@ -18,7 +18,7 @@ internal static class PlayerSessionProbe
 {
     private static readonly TimeSpan Duration = TimeSpan.FromMinutes(3);
 
-    private static void Publish(MediaPlayer player, string marker, string title, int seconds, MediaPlaybackStatus status)
+    internal static void Publish(MediaPlayer player, string marker, string title, int seconds, MediaPlaybackStatus status)
     {
         player.CommandManager.IsEnabled = false;
         var transport = player.SystemMediaTransportControls;
