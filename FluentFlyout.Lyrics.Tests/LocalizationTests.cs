@@ -3,21 +3,90 @@
 
 using System.Globalization;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using FluentFlyout.Classes;
+using FluentFlyout.Classes.Settings;
+using FluentFlyout.Controls;
 using Xunit;
 
 namespace FluentFlyout.Lyrics.Tests;
 
+[CollectionDefinition(nameof(LocalizationTests), DisableParallelization = true)]
+public sealed class LocalizationCollection { }
+
+[Collection(nameof(LocalizationTests))]
 public sealed class LocalizationTests
 {
     [Theory]
     [InlineData("fa", FlowDirection.RightToLeft)]
     [InlineData("ar", FlowDirection.RightToLeft)]
     [InlineData("he", FlowDirection.RightToLeft)]
+    [InlineData("fa-IR", FlowDirection.RightToLeft)]
+    [InlineData("AR-eg", FlowDirection.RightToLeft)]
+    [InlineData("he_IL", FlowDirection.RightToLeft)]
     [InlineData("zh", FlowDirection.LeftToRight)]
     [InlineData("en", FlowDirection.LeftToRight)]
     public void LanguageUsesTheExpectedReadingDirection(string language, FlowDirection expected) =>
         Assert.Equal(expected, LocalizationManager.GetFlowDirection(language));
+
+    [Fact]
+    public void LiveSwitchesReplaceOnlyTheActiveDictionaryAndPreservePhysicalCoverDirection()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var original = SettingsManager.Current;
+            var originalCulture = CultureInfo.CurrentUICulture;
+            var previousCode = LocalizationManager.LanguageCode;
+            var previousWidth = LocalizationManager.maxLength;
+            var dictionaries = Application.Current.Resources.MergedDictionaries;
+            var english = Load("en-US");
+            dictionaries.Add(english);
+            var count = dictionaries.Count;
+            try
+            {
+                // Keep the fresh profile in initialization mode to avoid writes to disk.
+                SettingsManager.Current = new();
+                CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("fa-IR");
+                var widget = new TaskbarWidgetControl();
+                var cover = Assert.IsType<Grid>(widget.FindName("SongImageContent"));
+                var home = new TextBlock();
+                home.SetResourceReference(TextBlock.TextProperty, "HomeTitle");
+                var host = new Window { Content = home };
+                try
+                {
+                    foreach (var language in new[] { "system", "ar", "he", "zh-CN", "fa", "en-US" })
+                    {
+                        SettingsManager.Current.AppLanguage = language;
+                        LocalizationManager.ApplyLocalization();
+                        widget.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                        var tag = language == "system" ? "fa" : language;
+                        var localized = Load(tag);
+                        Assert.Equal(localized["HomeTitle"], home.Text);
+                        Assert.Equal(localized["MatchNoSources"] ?? english["MatchNoSources"],
+                            Application.Current.TryFindResource("MatchNoSources"));
+                        Assert.Equal(count + (tag == "en-US" ? 0 : 1), dictionaries.Count);
+                        Assert.Equal(tag is "fa" or "ar" or "he" ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+                            widget.FlowDirection);
+                        Assert.Equal(FlowDirection.LeftToRight, cover.FlowDirection);
+                        Assert.True(LocalizationManager.maxLength > 0);
+                    }
+                }
+                finally { host.Close(); }
+            }
+            finally
+            {
+                SettingsManager.Current.AppLanguage = "en-US";
+                LocalizationManager.ApplyLocalization();
+                dictionaries.Remove(english);
+                SettingsManager.Current = original;
+                CultureInfo.CurrentUICulture = originalCulture;
+                LocalizationManager.LanguageCode = previousCode;
+                LocalizationManager.maxLength = previousWidth;
+            }
+            return true;
+        });
+    }
 
     [Fact]
     public void EverySupportedLanguageResolvesAllEnglishKeysAndPreservesFormatArguments()

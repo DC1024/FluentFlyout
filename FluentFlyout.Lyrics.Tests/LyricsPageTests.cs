@@ -17,6 +17,25 @@ namespace FluentFlyout.Lyrics.Tests;
 public sealed class LyricsPageTests
 {
     [Fact]
+    public void RightToLeftLyricsSettingsKeepHexColorsAndSignedOffsetsReadable()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var page = CreatePage();
+            var settings = new UserSettings { FlowDirection = FlowDirection.RightToLeft };
+            page.DataContext = settings;
+            page.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal(FlowDirection.RightToLeft, page.FlowDirection);
+            Assert.Equal(FlowDirection.LeftToRight, page.LyricsColorInput.FlowDirection);
+            Assert.Equal(FlowDirection.LeftToRight, page.LyricsOffsetInput.FlowDirection);
+            settings.FlowDirection = FlowDirection.LeftToRight;
+            page.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal(FlowDirection.LeftToRight, page.FlowDirection);
+            return true;
+        });
+    }
+
+    [Fact]
     public void SearchSettings_LoadWithManualSelectionDisabledUntilATrackIsLoaded()
     {
         WpfStaHost.Invoke(() =>

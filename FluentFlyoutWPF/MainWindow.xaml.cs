@@ -264,7 +264,6 @@ public partial class MainWindow : MicaWindow
             Logger.Info($"Current version: {SettingsManager.Current.LastKnownVersion}");
 
             Notifications.ShowFirstOrUpdateNotification(previousVersion, SettingsManager.Current.LastKnownVersion);
-            FlowDirection = SettingsManager.Current.FlowDirection;
 
             // check for updates on startup
             _ = CheckForUpdatesOnStartupAsync();

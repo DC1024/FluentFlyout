@@ -3,7 +3,6 @@
 
 using FluentFlyout.Classes.Settings;
 using FluentFlyout.Classes.Utils;
-using FluentFlyoutWPF;
 using System.Globalization;
 using System.Windows;
 
@@ -15,7 +14,7 @@ public static class LocalizationManager
 
     public static double maxLength = 0;
 
-    // current language code (first two letters) for easy access
+    // Primary language of the dictionary currently in use.
     public static string LanguageCode { get; set; } = string.Empty;
 
     // dictionary of supported languages where key is the local language name and value is the language/culture code
@@ -90,105 +89,78 @@ public static class LocalizationManager
         }
     }
 
+    // Select the same resource for a saved preference and its regional Windows locale.
+    // A language subtag can have more than two letters (e.g. fil is not Finnish).
+    internal static string DictionaryLanguage(string? name)
+    {
+        var tag = (name ?? string.Empty).Trim().Replace('_', '-').ToLowerInvariant();
+        var language = tag.Split('-')[0];
+        return language switch
+        {
+            "zh" when tag is "zh-tw" or "zh-hk" or "zh-mo" or "zh-cht" or "zh-hant" ||
+                tag.StartsWith("zh-hant-", StringComparison.Ordinal) => "zh-TW",
+            "zh" => "zh-CN",
+            "en" => "en-US",
+            "pt" => "pt-BR",
+            _ => language
+        };
+    }
+
+    private static ResourceDictionary? _translation;
+
     public static void ApplyLocalization()
     {
-        string culture;
-        if (SettingsManager.Current.AppLanguage == "system")
+        var settings = SettingsManager.Current;
+        var culture = DictionaryLanguage(settings.AppLanguage == "system"
+            ? CultureInfo.CurrentUICulture.Name
+            : settings.AppLanguage);
+        var dictionaries = Application.Current.Resources.MergedDictionaries;
+        ResourceDictionary? next = null;
+        if (culture is not ("" or "en-US"))
         {
-            culture = CultureInfo.CurrentUICulture.Name;
-        }
-        else
-        {
-            culture = SettingsManager.Current.AppLanguage;
-        }
-
-        // extract only the language code (first two letters) from the culture
-        string languageCode = culture[..Math.Min(2, culture.Length)];
-        LanguageCode = languageCode;
-
-        // get current localization
-        var dictionaries = App.Current.Resources.MergedDictionaries;
-
-        // remove all localization dictionaries except the default one (en-US)
-        foreach (var dictionary in dictionaries.ToList())
-        {
-            if (dictionary.Source != null
-                && dictionary.Source.OriginalString.StartsWith("Resources/Localization/")
-                && !dictionary.Source.OriginalString.EndsWith("Dictionary-en-US.xaml"))
-            {
-                dictionaries.Remove(dictionary);
-            }
-        }
-
-        Logger.Info("Applying localization for language: " + culture);
-
-        // change flow direction of all windows
-        ApplyFlowDirection(languageCode);
-
-        ApplyFontFamily(culture);
-
-        // if English, the default (en-US) is already loaded, so no need to add another dictionary
-        if (languageCode == "en") return;
-
-        // find the localization file path based on the first two letters of the language code
-        string? localizationDictPath = $"Resources/Localization/Dictionary-{culture}.xaml";
-
-        var uri = new Uri(localizationDictPath, UriKind.Relative);
-
-        try
-        {
-            var resourceDict = new ResourceDictionary() { Source = uri };
-            dictionaries.Add(resourceDict);
-        }
-        catch (Exception)
-        {
-            // localization file not found, try simplified language code instead
-
             try
             {
-                localizationDictPath = $"Resources/Localization/Dictionary-{languageCode}.xaml";
-                uri = new Uri(localizationDictPath, UriKind.Relative);
-
-                var resourceDict = new ResourceDictionary() { Source = uri };
-                dictionaries.Add(resourceDict);
+                // The entry assembly can be a test host or the portable verification probe.
+                var assembly = typeof(LocalizationManager).Assembly.GetName().Name;
+                var path = $"/{assembly};component/Resources/Localization/Dictionary-{culture}.xaml";
+                next = new ResourceDictionary { Source = new Uri(path, UriKind.Relative) };
             }
-            catch
+            catch (Exception ex)
             {
-                // do nothing and keep the default (en-US)
-                Logger.Warn("Localization file not found for language: " + culture);
+                Logger.Warn(ex, "Could not load language {Culture}, using English", culture);
             }
         }
 
-        //Calculate the Lock Key Flyout text's Max Lenght
-        List<double> Lengths = new List<double>();
+        // App.xaml keeps the English dictionary. Replace only our own overlay so a
+        // missing key always falls through to English, even after several switches.
+        if (_translation != null) dictionaries.Remove(_translation);
+        _translation = next;
+        if (next != null) dictionaries.Add(next);
+        else culture = "en-US";
 
-        Lengths.Add(StringWidth.GetStringWidth(Application.Current.TryFindResource("LockWindow_InsertPressed").ToString() ?? string.Empty));
+        LanguageCode = culture.Split('-')[0];
+        settings.FlowDirection = GetFlowDirection(LanguageCode);
+        ApplyFontFamily(culture);
+        Logger.Info("Applied language {Culture} with direction {Direction}", culture, settings.FlowDirection);
 
-        var On = Application.Current.TryFindResource("LockWindow_LockOn")?.ToString() ?? string.Empty;
-        var Off = Application.Current.TryFindResource("LockWindow_LockOff")?.ToString() ?? string.Empty;
-        var OnOffMax = On.Length >= Off.Length ? On + " " : Off + " ";
-
-        Lengths.Add(StringWidth.GetStringWidth(OnOffMax + Application.Current.TryFindResource("LockWindow_CapsLock").ToString() ?? string.Empty));
-        Lengths.Add(StringWidth.GetStringWidth(OnOffMax + Application.Current.TryFindResource("LockWindow_NumLock").ToString() ?? string.Empty));
-        Lengths.Add(StringWidth.GetStringWidth(OnOffMax + Application.Current.TryFindResource("LockWindow_ScrollLock").ToString() ?? string.Empty));
-
-        maxLength = Lengths.Max() + 8; // additional margin to avoid text clipping
-
-        // set minimum just in case if resources weren't loaded
-        if (maxLength < 20)
-            maxLength = 115; // 160 (default width) - 45 (estimated padding)
+        // Character count does not predict rendered width. Measure both full labels
+        // in the same word order as LockWindow, including after a return to English.
+        var on = GetText("LockWindow_LockOn", "on");
+        var off = GetText("LockWindow_LockOff", "off");
+        double longest = StringWidth.GetStringWidth(GetText("LockWindow_InsertPressed", "Insert Pressed"));
+        foreach (var key in new[] { "CapsLock", "NumLock", "ScrollLock" })
+        {
+            var label = GetText("LockWindow_" + key, key);
+            longest = Math.Max(longest, StringWidth.GetStringWidth($"{label} {on}"));
+            longest = Math.Max(longest, StringWidth.GetStringWidth($"{label} {off}"));
+        }
+        maxLength = longest + 8;
     }
 
     internal static FlowDirection GetFlowDirection(string languageCode) =>
-        _rtlLanguages.Contains(languageCode)
+        _rtlLanguages.Contains(DictionaryLanguage(languageCode))
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
-
-    private static void ApplyFlowDirection(string languageCode)
-    {
-        SettingsManager.Current.FlowDirection = GetFlowDirection(languageCode);
-        Logger.Info("Applied flow direction: " + SettingsManager.Current.FlowDirection);
-    }
 
     private static void ApplyFontFamily(string culture)
     {

@@ -10,6 +10,7 @@
       mc:Ignorable="d"
       d:DesignHeight="900" d:DesignWidth="800"
       Title="LyricsPage"
+      FlowDirection="{Binding FlowDirection}"
       d:DataContext="{d:DesignInstance viewModels:UserSettings}"
       Foreground="{DynamicResource TextFillColorPrimaryBrush}"
       d:Background="White">
@@ -35,7 +36,7 @@
             </Grid.RowDefinitions>
 
             <StackPanel Orientation="Horizontal" Margin="0,0,0,24">
-                <Border CornerRadius="10" ClipToBounds="True" Width="164" Height="98">
+                <Border CornerRadius="10" ClipToBounds="True" Width="164" Height="98" FlowDirection="LeftToRight">
                     <Border.Background>
                         <ImageBrush ImageSource="/FluentFlyoutLyrics;component/Resources/FluentFlyoutDemo9.1.png" Stretch="UniformToFill" />
                     </Border.Background>
@@ -70,7 +71,7 @@
                             <TextBlock Text="{DynamicResource LyricsEnabledTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
                             <fluentflyoutcontrols:AccentBadge Margin="6,0,0,0" />
                         </StackPanel>
-                        <TextBlock Text="{DynamicResource LyricsEnabledDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsEnabledDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ui:ToggleSwitch IsChecked="{Binding LyricsEnabled, Mode=TwoWay}"
@@ -81,12 +82,12 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsFontSizeTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsFontSizeDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsFontSizeDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="{Binding LyricsFontSizeText}" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0.7" />
-                    <ui:NumberBox Value="{Binding LyricsFontSize, Mode=TwoWay}" MinWidth="120"
+                    <ui:NumberBox FlowDirection="LeftToRight" Value="{Binding LyricsFontSize, Mode=TwoWay}" MinWidth="120"
                                   Minimum="9" Maximum="20" SmallChange="1" LargeChange="2" SpinButtonPlacementMode="Compact" />
                 </StackPanel>
             </ui:CardControl>
@@ -95,7 +96,7 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsShowTranslationTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsShowTranslationDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsShowTranslationDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ui:ToggleSwitch IsChecked="{Binding LyricsShowTranslation, Mode=TwoWay}" IsEnabled="{Binding LyricsEnabled}" />
@@ -105,7 +106,7 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsWordScanTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsWordScanDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsWordScanDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ui:ToggleSwitch IsChecked="{Binding LyricsWordScanEnabled, Mode=TwoWay}" IsEnabled="{Binding LyricsEnabled}" />
@@ -120,7 +121,7 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsSingleLineTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsSingleLineDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsSingleLineDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ui:ToggleSwitch IsChecked="{Binding LyricsSingleLine, Mode=TwoWay}" IsEnabled="{Binding LyricsEnabled}" />
@@ -131,7 +132,7 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsColorTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsColorDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsColorDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <StackPanel Orientation="Horizontal">
@@ -143,7 +144,7 @@
                     <Border Width="28" Height="28" CornerRadius="4" Margin="0,0,8,0"
                             BorderThickness="1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                             Background="{Binding LyricsColor, Converter={StaticResource LyricsColorBrushConverter}}" />
-                    <ui:TextBox Text="{Binding LyricsColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    <ui:TextBox x:Name="LyricsColorInput" FlowDirection="LeftToRight" Text="{Binding LyricsColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                 PlaceholderText="{DynamicResource LyricsColorPlaceholder}"
                                 MinWidth="140" MaxLength="9" IsEnabled="{Binding LyricsEnabled}" />
                 </StackPanel>
@@ -159,7 +160,7 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsAlignmentTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsAlignmentDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsAlignmentDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <ComboBox SelectedIndex="{Binding LyricsAlignment, Mode=TwoWay}" MinWidth="140" IsEnabled="{Binding LyricsEnabled}">
@@ -173,14 +174,14 @@
                 <ui:CardControl.Header>
                     <StackPanel Orientation="Vertical">
                         <TextBlock Text="{DynamicResource LyricsOffsetTitle}" FontSize="14" FontWeight="Regular" VerticalAlignment="Center" />
-                        <TextBlock Text="{DynamicResource LyricsOffsetDescription}" FontSize="12" Opacity="0.5" />
+                        <TextBlock Text="{DynamicResource LyricsOffsetDescription}" FontSize="12" Opacity="0.5" TextWrapping="Wrap" />
                         <TextBlock Text="{DynamicResource LyricsTimelineNotice}" FontSize="12" Opacity="0.5"
                                    TextWrapping="Wrap" Margin="0,4,0,0" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="{Binding LyricsOffsetText}" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0.7" />
-                    <ui:NumberBox IsEnabled="{Binding CanEditLyricsOffset}" Value="{Binding LyricsOffsetMilliseconds, Mode=TwoWay}" MinWidth="120"
+                    <TextBlock FlowDirection="LeftToRight" Text="{Binding LyricsOffsetText}" VerticalAlignment="Center" Margin="0,0,8,0" Opacity="0.7" />
+                    <ui:NumberBox x:Name="LyricsOffsetInput" FlowDirection="LeftToRight" IsEnabled="{Binding CanEditLyricsOffset}" Value="{Binding LyricsOffsetMilliseconds, Mode=TwoWay}" MinWidth="120"
                                   Minimum="-5000" Maximum="5000" SmallChange="100" LargeChange="500" SpinButtonPlacementMode="Compact" />
                 </StackPanel>
             </ui:CardControl>
@@ -214,12 +215,12 @@
                         </TextBlock.Style>
                     </TextBlock>
                     <DockPanel Margin="0,0,0,8">
-                        <ui:NumberBox DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsMinimumScore, Mode=TwoWay}"
+                        <ui:NumberBox FlowDirection="LeftToRight" DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsMinimumScore, Mode=TwoWay}"
                                       Minimum="30" Maximum="95" SmallChange="1" LargeChange="5" SpinButtonPlacementMode="Compact" />
                         <TextBlock Text="{DynamicResource LyricsMinimumScoreText}" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center" />
                     </DockPanel>
                     <DockPanel>
-                        <ui:NumberBox DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsPreferredScore, Mode=TwoWay}"
+                        <ui:NumberBox FlowDirection="LeftToRight" DockPanel.Dock="Right" MinWidth="120" Value="{Binding LyricsPreferredScore, Mode=TwoWay}"
                                       Minimum="{Binding LyricsMinimumScore}" Maximum="100" SmallChange="1" LargeChange="5" SpinButtonPlacementMode="Compact" />
                         <TextBlock Text="{DynamicResource LyricsPreferredScoreText}" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center" />
                     </DockPanel>
