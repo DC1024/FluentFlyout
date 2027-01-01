@@ -37,6 +37,7 @@
     <system:String x:Key="FlyoutStayDurationTitle">مدت‌زمان نمایش فلای‌اوت</system:String>
     <system:String x:Key="FlyoutStayDurationDescription">(پیش‌فرض: ۳۰۰۰ میلی‌ثانیه)</system:String>
     <system:String x:Key="MillisecondsUnit">میلی‌ثانیه</system:String>
+    <system:String x:Key="MediaFlyoutNoMedia">رسانه‌ای در حال پخش نیست</system:String>
     <system:String x:Key="MediaFlyoutAlwaysDisplay">نمایش همیشگی</system:String>
     <system:String x:Key="MediaFlyoutAlwaysDisplayDescription">فلای‌اوت تا زمانی که روی دکمهٔ بستن کلیک کنید، باز می‌ماند</system:String>
     <system:String x:Key="CenterTitleArtistTitle">وسط‌چین کردن عنوان و نام هنرمند</system:String>

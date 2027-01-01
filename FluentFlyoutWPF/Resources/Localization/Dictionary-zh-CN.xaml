@@ -24,6 +24,7 @@
     <system:String x:Key="FlyoutStayDurationTitle">浮窗停留时间</system:String>
     <system:String x:Key="FlyoutStayDurationDescription">（默认：3000 毫秒）</system:String>
     <system:String x:Key="MillisecondsUnit">毫秒</system:String>
+    <system:String x:Key="MediaFlyoutNoMedia">当前没有播放的媒体</system:String>
     <system:String x:Key="MediaFlyoutAlwaysDisplay">始终显示</system:String>
     <system:String x:Key="CenterTitleArtistTitle">居中显示标题和艺术家</system:String>
     <system:String x:Key="CenterTitleArtistDescription">居中对齐文本，而非靠左对齐</system:String>
