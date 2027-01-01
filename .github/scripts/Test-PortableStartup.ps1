@@ -44,6 +44,7 @@ $info.Environment['NO_PROXY'] = ''
 $primary = $secondary = $null
 try {
     $stage = 'cold start'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $primary = [Diagnostics.Process]::Start($info)
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
@@ -54,11 +55,17 @@ try {
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $deadline)
     if (!$ready) { throw 'The application never completed initialization.' }
+    $coldMs = $timer.ElapsedMilliseconds
 
     $stage = 'second minimized launch'
+    $timer.Restart()
     $secondary = [Diagnostics.Process]::Start($info)
-    if (!$secondary.WaitForExit(15000) -or $secondary.ExitCode -ne 0) {
-        throw 'A duplicate minimized instance did not exit cleanly.'
+    if (!$secondary.WaitForExit(15000)) {
+        throw "Duplicate launch timed out after $($timer.ElapsedMilliseconds) ms. Cold start took $coldMs ms."
+    }
+    $duplicateMs = $timer.ElapsedMilliseconds
+    if ($secondary.ExitCode -ne 0) {
+        throw "Duplicate exited with code $($secondary.ExitCode) after $duplicateMs ms. Cold start took $coldMs ms."
     }
     Start-Sleep -Milliseconds 750
     $primary.Refresh()
@@ -66,11 +73,12 @@ try {
         throw 'The primary instance exited or displayed a window after a minimized launch.'
     }
     if (Test-FlyoutStartupEntry) { throw 'An unwanted logon entry was written.' }
-    Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK"
+    Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK (cold $coldMs ms, duplicate $duplicateMs ms)"
 }
 catch {
     $detail = Get-ChildItem $profileDir -Filter 'logs.*.txt' | Get-Content -ErrorAction SilentlyContinue |
-        Select-String 'FATAL|Exception|ERROR' | Select-Object -Last 8
+        Select-String '\|(FATAL|ERROR)\||Existing instance detected|Starting FluentFlyout MainWindow|Application startup completed|Registered for application restart' |
+        Select-Object -Last 10
     throw "$($_.Exception.Message) $($detail -join ' ')"
 }
 finally {
