@@ -23,6 +23,41 @@ public sealed class SqliteLyricCacheTests : IDisposable
 
     private readonly string _directory = Path.Combine(Path.GetTempPath(), $"sqlite-lyric-cache-{Guid.NewGuid():N}");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlayerChangeCancelsPendingWritesWithoutAlteringMemoryOrDisk(bool restore)
+    {
+        var track = CreateTrack("same song");
+        using (var cache = new SqliteLyricCache(_directory))
+        {
+            Assert.True(cache.Store(track, CreateLyrics("saved", "a"), ManualContext));
+            using var blocker = new SqliteConnection($"Data Source={Path.Combine(_directory, DatabaseFile)};Pooling=False");
+            blocker.Open();
+            using var transaction = blocker.BeginTransaction();
+            using var playerChanged = new CancellationTokenSource();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var operation = Task.Run(() =>
+            {
+                started.SetResult();
+                return restore
+                    ? cache.ForgetManualSelection(track, playerChanged.Token)
+                    : cache.StoreManualSelection(track, CreateLyrics("late", "b"), playerChanged.Token);
+            });
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            playerChanged.Cancel();
+            transaction.Rollback();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+            Assert.True(cache.TryGet(track, ManualContext, out var previous));
+            Assert.Equal("saved", previous!.CandidateId);
+            Assert.Equal(LyricAcquisitionKind.MemoryCache, previous.Acquisition);
+        }
+
+        using var reopened = new SqliteLyricCache(_directory);
+        Assert.True(reopened.TryGet(track, ManualContext, out var result));
+        Assert.Equal("saved", result!.CandidateId);
+    }
+
     [Fact]
     public void ForgetOnlyRemovesTheCurrentTracksManualSelection()
     {

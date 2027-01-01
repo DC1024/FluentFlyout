@@ -133,7 +133,13 @@ public partial class LyricsPage
                     var label = $"{candidate.Title} — {artists} · {candidate.Album} · {item.ProviderId} · {candidate.Score}";
                     return new MatchItem(item.ProviderId, candidate.CandidateId, label);
                 }).ToList();
-            if (items.Count == 0) return "MatchNoResults";
+            if (items.Count == 0)
+            {
+                if (report.Providers.Count == 0) return "MatchNoSources";
+                return report.Providers.Any(provider => provider.State is LyricSourceTerminalState.Failed
+                    or LyricSourceTerminalState.TimedOut or LyricSourceTerminalState.Disabled)
+                    ? "MatchSourceFailed" : "MatchNoResults";
+            }
 
             MatchCandidates.ItemsSource = items;
             MatchCandidates.SelectedIndex = 0;
@@ -191,7 +197,7 @@ public partial class LyricsPage
                 ExpireMatch();
                 return;
             }
-            if (message is "MatchNoResults" or "MatchSearchAgain" or "MatchRestored")
+            if (message is "MatchNoResults" or "MatchNoSources" or "MatchSourceFailed" or "MatchSearchAgain" or "MatchRestored")
                 ClearSearch();
             SetMatchStatus(message);
         }

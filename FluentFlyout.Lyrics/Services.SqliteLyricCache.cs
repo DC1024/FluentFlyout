@@ -74,7 +74,11 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
     public ResolvedLyricCacheStoreResult StoreWithResult(TrackInfo track, ResolvedLyrics resolvedLyrics, string context) =>
         StoreCore(track, resolvedLyrics, context);
 
-    private ResolvedLyricCacheStoreResult StoreCore(TrackInfo track, ResolvedLyrics lyrics, string? context)
+    public bool StoreManualSelection(TrackInfo track, ResolvedLyrics lyrics, CancellationToken cancellationToken) =>
+        StoreCore(track, lyrics, LyricSourceSelection.ManualCacheContext, cancellationToken).IsSaved;
+
+    private ResolvedLyricCacheStoreResult StoreCore(TrackInfo track, ResolvedLyrics lyrics, string? context,
+        CancellationToken cancellationToken = default)
     {
         var validation = PrepareStore(track, lyrics, context, out var key, out var entry);
         if (!validation.IsSaved)
@@ -82,7 +86,7 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
             return validation;
         }
 
-        return _database.Store(key, entry)
+        return _database.Store(key, entry, cancellationToken: cancellationToken)
             ? new(true, null)
             : new(false, "缓存文件写入失败，请检查用户数据目录和磁盘空间。");
     }
@@ -92,9 +96,11 @@ public sealed class SqliteLyricCache : IContextualResolvedLyricCache, IDisposabl
         PrepareStore(track, replacement, context, out var key, out var entry).IsSaved &&
         _database.Store(key, entry, expected, cancellationToken);
 
-    public bool ForgetManualSelection(TrackInfo track) =>
+    public bool ForgetManualSelection(TrackInfo track) => ForgetManualSelection(track, CancellationToken.None);
+
+    public bool ForgetManualSelection(TrackInfo track, CancellationToken cancellationToken) =>
         TryCreateCacheKey(track.Title, track.Artist, LyricSourceSelection.ManualCacheContext, out var key)
-        && _database.Remove(key, isExplicitReset: true);
+        && _database.Remove(key, isExplicitReset: true, cancellationToken);
 
     public void Clear() => _database.Clear();
 

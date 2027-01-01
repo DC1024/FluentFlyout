@@ -372,6 +372,8 @@ You can help contribute translations on</System:String>
     <System:String x:Key="MatchNoTrack">Enable taskbar lyrics and start playback first.</System:String>
     <System:String x:Key="MatchMissingTitle">Enter a song title.</System:String>
     <System:String x:Key="MatchTrackChanged">The track changed. Load the current track again.</System:String>
+    <System:String x:Key="MatchNoSources">Enable at least one lyric source, then search again.</System:String>
+    <System:String x:Key="MatchSourceFailed">One or more lyric sources did not respond. Check your connection and try again.</System:String>
     <System:String x:Key="MatchNoResults">No matches. Check enabled sources or try different search terms.</System:String>
     <System:String x:Key="MatchSelect">Choose a match. The last number is the match score.</System:String>
     <System:String x:Key="MatchWorking">Working…</System:String>

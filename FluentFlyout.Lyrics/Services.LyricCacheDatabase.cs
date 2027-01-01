@@ -132,8 +132,9 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var connection = Open();
-                EnsureImported(connection);
+                EnsureImported(connection, cancellationToken);
 
                 using var transaction = connection.BeginTransaction();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -170,12 +171,11 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
             current.Diagnostics.All(pair => expected.Diagnostics.TryGetValue(pair.Key, out var value) && pair.Value == value);
     }
 
-    internal bool Remove(string key, bool isExplicitReset = false)
+    internal bool Remove(string key, bool isExplicitReset = false, CancellationToken cancellationToken = default)
     {
         var cacheKey = key.ToUpperInvariant();
         lock (_gate)
         {
-            Forget(cacheKey);
             if (_disposed)
             {
                 return false;
@@ -183,10 +183,12 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var connection = Open();
-                EnsureImported(connection);
+                EnsureImported(connection, cancellationToken);
 
                 using var transaction = connection.BeginTransaction();
+                cancellationToken.ThrowIfCancellationRequested();
                 using var command = connection.CreateCommand();
                 command.Transaction = transaction;
                 BindKey(command, cacheKey);
@@ -206,7 +208,9 @@ internal sealed class LyricCacheDatabase(string directory, string? legacyDirecto
                 }
                 command.CommandText = "DELETE FROM cache_entry WHERE kind = $kind AND cache_key = $key";
                 command.ExecuteNonQuery();
+                cancellationToken.ThrowIfCancellationRequested();
                 transaction.Commit();
+                Forget(cacheKey);
                 return true;
             }
             catch (Exception exception) when (IsStorageFailure(exception))
