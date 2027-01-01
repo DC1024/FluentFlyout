@@ -88,6 +88,92 @@ public sealed class VisualizerLifecycleTests
     }
 
     [Fact]
+    public async Task LateEndpointAndUnexpectedStopRecoverWithoutAnotherDeviceNotification()
+    {
+        var first = new TestInput();
+        var replacement = new TestInput { SendOnStart = false };
+        var opens = 0;
+        await WithEnabledVisualizerAsync(() => Interlocked.Increment(ref opens) switch
+        {
+            1 => null,
+            2 => first,
+            _ => replacement
+        }, async visualizer =>
+        {
+            await first.Started.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            first.SendQueuedStop();
+            first.SendQueuedStop();
+            await replacement.Started.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(1, first.Disposals);
+            Assert.False(first.HasHandlers);
+            first.SendQueuedStop();
+            WpfStaHost.Invoke(() =>
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                Assert.Equal(0, replacement.Disposals);
+                replacement.SendQueuedFrame();
+                Assert.True(HasPixels(visualizer));
+                replacement.SendQueuedStop();
+                visualizer.Stop();
+                return true;
+            });
+            Assert.Equal(1, replacement.Disposals);
+            Assert.Equal(3, opens);
+        });
+    }
+
+    [Fact]
+    public async Task RepeatedStopsWithoutASingleFrameExhaustTheRetryBudget()
+    {
+        var inputs = Enumerable.Range(0, 6).Select(_ => new TestInput { SendOnStart = false }).ToArray();
+        var unexpected = new TestInput();
+        var opens = 0;
+        await WithEnabledVisualizerAsync(() =>
+        {
+            var index = Interlocked.Increment(ref opens) - 1;
+            return index < inputs.Length ? inputs[index] : unexpected;
+        }, async _ =>
+        {
+            foreach (var input in inputs)
+            {
+                await input.Started.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                input.SendQueuedStop();
+                await input.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            }
+            // Give an erroneous sixth retry (500 ms) time to become observable.
+            await Task.WhenAny(unexpected.Started.Task, Task.Delay(900));
+            Assert.Equal(inputs.Length, opens);
+            Assert.All(inputs, input => Assert.Equal(1, input.Disposals));
+        });
+    }
+
+    private static async Task WithEnabledVisualizerAsync(Func<IWaveIn?> open, Func<Visualizer, Task> check)
+    {
+        var previous = SettingsManager.Current;
+        var count = Visualizer.BarCount;
+        var visualizer = WpfStaHost.Invoke(() =>
+        {
+            SettingsManager.Current = new() { TaskbarVisualizerEnabled = true };
+            return new Visualizer(open);
+        });
+        try
+        {
+            visualizer.Start();
+            await check(visualizer);
+        }
+        finally
+        {
+            WpfStaHost.Invoke(() =>
+            {
+                visualizer.Dispose();
+                SettingsManager.Current = previous;
+                Visualizer.ResizeBarList(count);
+                return true;
+            });
+        }
+    }
+
+    [Fact]
     public void RestartWithoutAudioDoesNotShowTheLastRenderedFrame()
     {
         OnDispatcher(() =>
@@ -220,7 +306,9 @@ public sealed class VisualizerLifecycleTests
     private sealed class TestInput(int bits = 16) : IWaveIn
     {
         private EventHandler<WaveInEventArgs>? _queued;
+        private EventHandler<StoppedEventArgs>? _queuedStop;
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Starts { get; private set; }
         public int Disposals { get; private set; }
         public bool FailOnStart { get; init; }
@@ -235,6 +323,7 @@ public sealed class VisualizerLifecycleTests
         {
             Starts++;
             _queued = DataAvailable;
+            _queuedStop = RecordingStopped;
             if (FailOnStart) throw new InvalidOperationException("Device disconnected");
             if (SendOnStart) SendQueuedFrame();
             Started.TrySetResult();
@@ -252,12 +341,18 @@ public sealed class VisualizerLifecycleTests
             _queued?.Invoke(this, new WaveInEventArgs(bytes, bytes.Length));
         }
 
+        public void SendQueuedStop() => _queuedStop?.Invoke(this, new StoppedEventArgs());
+
         public void StopRecording()
         {
             if (FailOnStop) throw new InvalidOperationException("Device already disconnected");
             RecordingStopped?.Invoke(this, new StoppedEventArgs());
         }
 
-        public void Dispose() => Disposals++;
+        public void Dispose()
+        {
+            Disposals++;
+            Disposed.TrySetResult();
+        }
     }
 }
