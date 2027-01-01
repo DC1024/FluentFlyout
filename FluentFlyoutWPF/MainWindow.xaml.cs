@@ -178,7 +178,7 @@ public partial class MainWindow : MicaWindow
             try
             {
                 activation.SignalExistingInstance(StartupOptions.IsMinimized);
-                Logger.Info("Existing instance detected; minimized launch: {0}", StartupOptions.IsMinimized);
+                Logger.Info("Existing instance detected; minimized launch: {0}. PID={1}.", StartupOptions.IsMinimized, Environment.ProcessId);
             }
             catch (Exception ex)
             {
@@ -1912,7 +1912,7 @@ public partial class MainWindow : MicaWindow
         if (error != null)
             Logger.Warn($"Failed to update startup entry: {error}");
         if (!IsShuttingDown && mediaManager.IsStarted)
-            Logger.Info("Application startup completed. Minimized: {0}", StartupOptions.IsMinimized);
+            Logger.Info("Application startup completed. Minimized: {0}. PID={1}.", StartupOptions.IsMinimized, Environment.ProcessId);
     }
 
     private async Task InitializeWindowAsync()
