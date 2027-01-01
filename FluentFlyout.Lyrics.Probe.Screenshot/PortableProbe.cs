@@ -41,7 +41,6 @@ internal static class PortableProbe
         string sqlite = (string)command.ExecuteScalar()!;
 
         // Load App.xaml without running App.OnStartup, telemetry, global hooks or logon registration.
-        Application.ResourceAssembly = typeof(App).Assembly;
         var app = new App();
         app.InitializeComponent();
         app.MainWindow = new Window { ShowInTaskbar = false };
