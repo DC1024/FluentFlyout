@@ -1914,6 +1914,8 @@ public partial class MainWindow : MicaWindow
             () => !IsShuttingDown && mediaManager.IsStarted && (StartupRegistration.IsPackaged || SettingsManager.Current.Startup));
         if (error != null)
             Logger.Warn($"Failed to update startup entry: {error}");
+        if (!IsShuttingDown && mediaManager.IsStarted)
+            Logger.Info("Application startup completed. Minimized: {0}", StartupOptions.IsMinimized);
     }
 
     private async Task InitializeWindowAsync()
