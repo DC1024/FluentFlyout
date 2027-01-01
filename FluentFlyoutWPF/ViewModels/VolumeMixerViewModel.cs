@@ -23,6 +23,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
     private readonly AudioDeviceMonitor _monitor;
+    private readonly PlayerProcessResolver _players;
     private IAudioOutput? _device;
     private bool _syncing;
     private bool _retrySessionRefresh;
@@ -49,9 +50,10 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
 
     public VolumeMixerViewModel() : this(AudioDeviceMonitor.Instance) { }
 
-    internal VolumeMixerViewModel(AudioDeviceMonitor monitor)
+    internal VolumeMixerViewModel(AudioDeviceMonitor monitor, PlayerProcessResolver? players = null)
     {
         _monitor = monitor;
+        _players = players ?? MediaPlayerData.Resolver;
         DeviceName = string.Empty;
         _monitor.DefaultDeviceChanged += OnDefaultDeviceChanged;
 
@@ -179,13 +181,26 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
         return _device != null;
     }
 
-    public bool TryAdjustSessionVolume(int processId, float delta)
+    internal float? GetPlayerVolume(string playerId)
+    {
+        if (_players.Resolve(playerId).Process is not { } target) return null;
+        var volume = GetSessionVolume(target.Id);
+        return _players.IsCurrent(target) ? volume : null;
+    }
+
+    internal bool TryAdjustPlayerVolume(string playerId, float delta) =>
+        _players.Resolve(playerId, forAction: true).Process is { } target &&
+        TryAdjustSessionVolume(target.Id, delta, target);
+
+    public bool TryAdjustSessionVolume(int processId, float delta) =>
+        TryAdjustSessionVolume(processId, delta, null);
+
+    private bool TryAdjustSessionVolume(int processId, float delta, PlayerProcess? expected)
     {
         if (_device == null || !float.IsFinite(delta) || delta == 0) return false;
         var session = FindSession(processId);
-
-        if (session == null)
-            return false;
+        // Refreshing the mixer may cross a player exit or a PID reuse.
+        if (session == null || (expected != null && !_players.IsCurrent(expected))) return false;
 
         session.AdjustVolume(delta);
         return session.State != AudioSessionState.AudioSessionStateExpired;
@@ -247,7 +262,7 @@ public partial class VolumeMixerViewModel : ObservableObject, IDisposable
                     string name = pid != 0 ? GetSessionDisplayName(session) : "System sounds";
                     if (name == "FluentFlyout") continue;
 
-                    var icon = MediaPlayerData.GetAndCacheProcessIcon(pid, name);
+                    var icon = MediaPlayerData.GetAndCacheProcessIcon(pid);
                     var model = new AudioSessionModel(session, name, pid, state, icon);
                     session = null; // The model now owns this session.
                     model.VolumeChanged += OnSessionVolumeChanged;

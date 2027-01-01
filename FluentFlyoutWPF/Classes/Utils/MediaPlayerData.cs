@@ -16,7 +16,7 @@ namespace FluentFlyout.Classes.Utils;
 public static class MediaPlayerData
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
-    private static readonly PlayerProcessResolver Resolver = new(ResolveViaAppsFolder, EnumeratePlayers, ReadProcess, HasMainWindow);
+    internal static readonly PlayerProcessResolver Resolver = new(ResolveViaAppsFolder, EnumeratePlayers, ReadProcess, HasMainWindow);
     private static readonly ConcurrentDictionary<string, (string Title, ImageSource? Icon)> FileData = new(StringComparer.OrdinalIgnoreCase);
 
     public static (string, ImageSource?) GetAndCacheMediaPlayerData(string mediaPlayerId)
@@ -42,8 +42,15 @@ public static class MediaPlayerData
         {
             using (process)
             {
-                if (process.SessionId == session && ReadProcess(process.Id) is { } player)
-                    yield return player;
+                try
+                {
+                    if (process.SessionId != session) continue;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+                {
+                    continue; // The process exited or cannot be inspected.
+                }
+                if (ReadProcess(process.Id) is { } player) yield return player;
             }
         }
     }
@@ -145,14 +152,14 @@ public static class MediaPlayerData
 
     // Mixer display names are neither unique nor stable. Cache only the file
     // assets by path and never use mixer icons to infer a player PID.
-    public static ImageSource? GetAndCacheProcessIcon(int processId, string title) =>
+    public static ImageSource? GetAndCacheProcessIcon(int processId) =>
         processId > 0 && ReadProcess(processId) is { } process ? GetFileData(process.Path).Icon : null;
 
     private static (string Title, ImageSource? Icon) GetFileData(string path) => FileData.GetOrAdd(path, static exe =>
     {
         string? name = null;
         try { name = FileVersionInfo.GetVersionInfo(exe).FileDescription; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         {
             Logger.Debug(ex, "Player description unavailable");
         }

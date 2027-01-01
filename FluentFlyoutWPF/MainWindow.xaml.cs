@@ -343,10 +343,7 @@ public partial class MainWindow : MicaWindow
             GetActiveMediaSession() is not { } activeSession)
             return null;
 
-        int? processId = MediaPlayerData.GetAndCacheProcessId(activeSession.Id);
-        return processId.HasValue
-            ? volumeMixerViewModel.GetSessionVolume(processId.Value)
-            : null;
+        return volumeMixerViewModel.GetPlayerVolume(activeSession.Id);
     }
 
     internal bool TryAdjustTaskbarVolume(float delta)
@@ -366,8 +363,7 @@ public partial class MainWindow : MicaWindow
             case 2:
                 if (GetActiveMediaSession() is not { } activeSession) return false;
 
-                int? processId = MediaPlayerData.GetAndCacheProcessId(activeSession.Id);
-                return processId.HasValue && volumeMixerViewModel.TryAdjustSessionVolume(processId.Value, delta);
+                return volumeMixerViewModel.TryAdjustPlayerVolume(activeSession.Id, delta);
             default:
                 return false;
         }
