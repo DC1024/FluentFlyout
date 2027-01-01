@@ -289,7 +289,9 @@ public sealed class ResolvedLyricCacheTests
             JsonSerializer.Serialize(new { version = 1, bindings }));
 
         using var cache = new JsonResolvedLyricCache(fixture.Path);
-        Assert.True(cache.TryGet(track with { Album = "Current Album", Duration = TimeSpan.FromSeconds(1) }, out var resolved));
+        Assert.False(cache.TryGet(track, out _));
+        Assert.True(cache.TryGet(track with { Album = "Current Album", Duration = TimeSpan.FromSeconds(1) },
+            LyricSourceSelection.ManualCacheContext, out var resolved));
         Assert.Equal("last", resolved!.Content.Lines[0].Text);
         Assert.Equal(LyricAcquisitionKind.DiskCache, resolved.Acquisition);
         Assert.True(File.Exists(fixture.Path));

@@ -167,12 +167,12 @@ public sealed class SqliteLyricCacheTests : IDisposable
             Assert.True(cache.TryGet(track with { Album = "Different title release" }, ManualContext, out var stored));
             Assert.Equal(LyricAcquisitionKind.DiskCache, stored!.Acquisition);
             Assert.Equal(lyrics.Content.Lines[0].Text, stored.Content.Lines[0].Text);
-            Assert.Equal(1L, Count("legacy_import"));
+            Assert.Equal(2L, Count("legacy_import"));
 
             await SqliteLyricCache.Pipeline.PrepareAsync(CancellationToken.None);
             Assert.False(SqliteLyricCache.Pipeline.TryGetRaw(raw.ProviderId, raw.CandidateId, out _, out _));
             Assert.False(SqliteLyricCache.Pipeline.TryGetParsed(raw, "parser", "1", "1", out _, out _));
-            Assert.Equal(1L, Count("legacy_import"));
+            Assert.Equal(2L, Count("legacy_import"));
             Assert.Equal(1L, Count("cache_entry"));
             Assert.Equal(1L, Count("lyric_content"));
         }
@@ -247,7 +247,7 @@ public sealed class SqliteLyricCacheTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_directory, DatabaseFile)));
 
         await cache.PrepareAsync(CancellationToken.None);
-        Assert.Equal(1L, Count("legacy_import"));
+        Assert.Equal(2L, Count("legacy_import"));
     }
 
     [Fact]
@@ -278,32 +278,152 @@ public sealed class SqliteLyricCacheTests : IDisposable
         Assert.True(reopened.TryGet(track, ManualContext, out _));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("custom-sources")]
+    public async Task VersionOneBindingsOverrideOnlyUntilResetAcrossSourcesAndRestarts(string? context)
+    {
+        var track = CreateTrack("song");
+        var other = CreateTrack("other");
+        var path = WriteBindings((track, "older"), (track, "latest"), (other, "other-choice"));
+        var original = File.ReadAllBytes(path);
+        using (var cache = new SqliteLyricCache(_directory))
+        {
+            await cache.PrepareAsync(CancellationToken.None);
+            Assert.False(cache.TryGet(track, out _));
+            Assert.True(cache.TryGet(track, ManualContext, out var stored));
+            Assert.Equal("latest", stored!.CandidateId);
+            Assert.Equal(2L, Count("lyric_content"));
+            Assert.True(cache.Store(track, CreateLyrics("automatic", "auto")));
+            Assert.True(cache.Store(track, CreateLyrics("configured", "auto"), "custom-sources"));
+            using var coordinator = CreateCacheReader(cache, context);
+            var hit = await coordinator.ResolveWithResultAsync(track);
+            Assert.Equal(LyricMatchPath.RememberedSelection, hit.Path);
+            Assert.Equal("latest", hit.Lyrics!.CandidateId);
+            Assert.True(cache.ForgetManualSelection(track));
+            Assert.False(cache.TryGet(track, ManualContext, out _));
+        }
+
+        using var reopened = new SqliteLyricCache(_directory);
+        using var reader = CreateCacheReader(reopened, context);
+        var automatic = await reader.ResolveWithResultAsync(track);
+        Assert.Equal(context is null ? "automatic" : "configured", automatic.Lyrics!.CandidateId);
+        Assert.Equal("other-choice", (await reader.ResolveAsync(other))!.CandidateId);
+        Assert.False(reopened.TryGet(track, ManualContext, out _));
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
     [Fact]
-    public void ImportsVersionOneBindingsInOrderKeepingTheLastChoice()
+    public void DelayedVersionOneImportRespectsAResetAndANewerChoice()
+    {
+        var track = CreateTrack("reset");
+        var changed = CreateTrack("changed");
+        var other = CreateTrack("untouched");
+        var path = WriteBindings((track, "obsolete"), (changed, "old"), (other, "kept"));
+        var original = File.ReadAllBytes(path);
+        File.AppendAllText(path, "{");
+        using (var cache = new SqliteLyricCache(_directory))
+        {
+            Assert.True(cache.ForgetManualSelection(track));
+            Assert.True(cache.Store(changed, CreateLyrics("new", "line"), ManualContext));
+        }
+
+        File.WriteAllBytes(path, original);
+        using var reopened = new SqliteLyricCache(_directory);
+        Assert.False(reopened.TryGet(track, ManualContext, out _));
+        Assert.False(reopened.TryGet(track, out _));
+        Assert.True(reopened.TryGet(changed, ManualContext, out var newer));
+        Assert.Equal("new", newer!.CandidateId);
+        Assert.True(reopened.TryGet(other, ManualContext, out var untouched));
+        Assert.Equal("kept", untouched!.CandidateId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UpgradingAnExistingDatabaseMovesOnlyVerifiedV1Copies(bool resetWhileLocked)
+    {
+        var old = CreateTrack("old");
+        var newer = CreateTrack("newer");
+        var automatic = CreateTrack("auto");
+        var refreshed = CreateTrack("refreshed");
+        var absent = CreateTrack("absent");
+        using (var cache = new SqliteLyricCache(_directory))
+        {
+            Assert.True(cache.Store(old, CreateLyrics("v1", "v1")));
+            Assert.True(cache.Store(newer, CreateLyrics("v1", "v1")));
+            Assert.True(cache.Store(newer, CreateLyrics("new", "new"), ManualContext));
+            Assert.True(cache.Store(automatic, CreateLyrics("different", "v1")));
+            Assert.True(cache.Store(refreshed, CreateLyrics("v1", "new content")));
+        }
+        // Recreate the old import marker without changing the schema or payloads.
+        using (var database = new SqliteConnection($"Data Source={Path.Combine(_directory, DatabaseFile)};Pooling=False"))
+        {
+            database.Open();
+            using var command = database.CreateCommand();
+            command.CommandText = "DELETE FROM legacy_import WHERE kind = 4";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+
+        var path = WriteBindings((old, "v1"), (newer, "v1"), (automatic, "v1"), (refreshed, "v1"), (absent, "v1"));
+        var bytes = File.ReadAllBytes(path);
+        if (resetWhileLocked)
+        {
+            using var locked = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var cache = new SqliteLyricCache(_directory);
+            Assert.True(cache.ForgetManualSelection(old));
+        }
+
+        using (var upgraded = new SqliteLyricCache(_directory))
+        {
+            Assert.Equal(!resetWhileLocked, upgraded.TryGet(old, ManualContext, out _));
+            Assert.False(upgraded.TryGet(old, out _));
+            Assert.True(upgraded.TryGet(newer, ManualContext, out var saved));
+            Assert.Equal("new", saved!.CandidateId);
+            Assert.False(upgraded.TryGet(newer, out _));
+            Assert.True(upgraded.TryGet(automatic, out var auto));
+            Assert.Equal("different", auto!.CandidateId);
+            Assert.True(upgraded.TryGet(refreshed, out var fresh));
+            Assert.Equal("new content", fresh!.Content.Lines[0].Text);
+            Assert.False(upgraded.TryGet(absent, ManualContext, out _));
+            Assert.True(upgraded.ForgetManualSelection(old));
+        }
+        using var reopened = new SqliteLyricCache(_directory);
+        Assert.False(reopened.TryGet(old, ManualContext, out _));
+        Assert.False(reopened.TryGet(old, out _));
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
+    private static LyricResolutionCoordinator CreateCacheReader(SqliteLyricCache cache, string? context)
+    {
+        var source = new StubLyricSource(KnownLyricProviders.QQMusic);
+        LyricProviderId[] order = [source.ProviderId];
+        return new LyricResolutionCoordinator([source], [], [new LyricifyPayloadParser()], SqliteLyricCache.Pipeline,
+            mappingResolver: new PassThroughMappingResolver(),
+            trustPolicy: new LyricProviderTrustPolicy(order, order), resolvedLyricCache: cache,
+            sourceSelectionResolver: _ => new LyricSourceSelection(order, context));
+    }
+
+    private string WriteBindings(params (TrackInfo Track, string Candidate)[] choices)
     {
         Directory.CreateDirectory(_directory);
-        var track = CreateTrack("song");
         var path = Path.Combine(_directory, JsonResolvedLyricCache.LegacyFileName);
-        string[] choices = ["older", "latest"];
-        var bindings = choices.Select(text => new
+        var bindings = choices.Select(pair => new
         {
-            trackId = track.Id,
-            title = track.Title,
-            artist = track.Artist,
-            duration = track.Duration,
+            trackId = pair.Track.Id,
+            title = pair.Track.Title,
+            artist = pair.Track.Artist,
+            album = pair.Track.Album,
+            sourceApp = pair.Track.SourceApp,
+            duration = pair.Track.Duration,
             providerId = KnownLyricProviders.QQMusic.Value,
-            candidateId = text,
+            candidateId = pair.Candidate,
             acquisition = LyricAcquisitionKind.Remote,
             diagnostics = new Dictionary<string, string>(),
-            content = CreateLyrics(text, text).Content
+            content = CreateLyrics(pair.Candidate, pair.Candidate).Content
         });
         File.WriteAllText(path, JsonSerializer.Serialize(new { bindings, version = 1 }));
-
-        using var cache = new SqliteLyricCache(_directory);
-        Assert.True(cache.TryGet(track, out var stored));
-        Assert.Equal("latest", stored!.Content.Lines[0].Text);
-        Assert.Equal(1L, Count("lyric_content"));
-        Assert.True(File.Exists(path));
+        return path;
     }
 
     [Fact]

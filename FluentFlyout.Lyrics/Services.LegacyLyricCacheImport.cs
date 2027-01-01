@@ -31,7 +31,7 @@ internal sealed class LegacyLyricCacheImport(string directory)
         }
     }
 
-    internal void ImportResolved(Action<string, ResolvedLyricCacheEntry> import)
+    internal void ImportResolved(Action<string, ResolvedLyricCacheEntry> import, bool bindingsOnly = false)
     {
         using var stream = Open(JsonResolvedLyricCache.DefaultFileName);
         if (stream is null)
@@ -39,6 +39,10 @@ internal sealed class LegacyLyricCacheImport(string directory)
             ReadLegacyBindings(import);
             return;
         }
+
+        // A resolved-cache file takes precedence over the V1 binding file. Its
+        // unscoped entries may be automatic matches and must not be reclassified.
+        if (bindingsOnly) return;
 
         var reader = new JsonRecordReader(stream);
         reader.Expect(JsonTokenType.StartObject);

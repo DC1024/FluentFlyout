@@ -86,7 +86,7 @@ internal static class ResolvedLyricCacheRecords
         key = string.Empty;
         entry = null;
         if (binding is null ||
-            !TryCreateCacheKey(binding.Title, binding.Artist, out key) ||
+            !TryCreateCacheKey(binding.Title, binding.Artist, LyricSourceSelection.ManualCacheContext, out key) ||
             binding.Duration <= TimeSpan.Zero)
         {
             return false;
@@ -104,7 +104,9 @@ internal static class ResolvedLyricCacheRecords
             binding.CandidateId,
             binding.Acquisition,
             binding.Diagnostics,
-            binding.Content);
+            binding.Content,
+            // V1 stored user choices even when the selected content came from a remote source.
+            LyricSourceSelection.ManualCacheContext);
         if (!IsValidEntry(key, entry))
         {
             entry = null;
@@ -214,12 +216,6 @@ internal static class ResolvedLyricCacheRecords
 
         return null;
     }
-
-    private static bool TryCreateCacheKey(
-        string? title,
-        string? artist,
-        out string key)
-        => TryCreateCacheKey(title, artist, null, out key);
 
     internal static bool TryCreateCacheKey(
         string? title,
