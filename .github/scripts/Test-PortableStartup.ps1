@@ -14,11 +14,14 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
 }
 $profileDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'FluentFlyout'
 $settings = Join-Path $profileDir settings.xml
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-function Get-FlyoutStartupEntry {
-    Get-ItemPropertyValue -Path $runKey -Name FluentFlyout -ErrorAction SilentlyContinue
+function Test-FlyoutStartupEntry {
+    # Get-ItemPropertyValue can throw for a missing property even with SilentlyContinue.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+    if ($null -eq $key) { return $false }
+    try { return $key.GetValueNames() -contains 'FluentFlyout' }
+    finally { $key.Dispose() }
 }
-if ((Test-Path -LiteralPath $settings) -or $null -ne (Get-FlyoutStartupEntry)) {
+if ((Test-Path -LiteralPath $settings) -or (Test-FlyoutStartupEntry)) {
     throw 'Refusing to replace an existing FluentFlyout profile or logon entry.'
 }
 New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
@@ -62,7 +65,7 @@ try {
     if ($primary.HasExited -or $primary.MainWindowHandle -ne [IntPtr]::Zero) {
         throw 'The primary instance exited or displayed a window after a minimized launch.'
     }
-    if ($null -ne (Get-FlyoutStartupEntry)) { throw 'An unwanted logon entry was written.' }
+    if (Test-FlyoutStartupEntry) { throw 'An unwanted logon entry was written.' }
     Write-Output "::notice::Portable EXE $env:RUNNER_ARCH cold start, duplicate minimized launch and disabled autostart OK"
 }
 catch {
