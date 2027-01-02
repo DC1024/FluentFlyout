@@ -37,6 +37,7 @@ hides repeat, shuffle and player info</System:String>
     <System:String x:Key="FlyoutStayDurationTitle">Flyout Stay Duration</System:String>
     <System:String x:Key="FlyoutStayDurationDescription">(default: 3000 ms)</System:String>
     <System:String x:Key="MillisecondsUnit">ms</System:String>
+    <System:String x:Key="MediaFlyoutNoMedia">No media playing</System:String>
     <System:String x:Key="MediaFlyoutAlwaysDisplay">Always Display</System:String>
     <System:String x:Key="MediaFlyoutAlwaysDisplayDescription">The flyout stays open until you click the close button</System:String>
     <System:String x:Key="CenterTitleArtistTitle">Center Title and Artist</System:String>
@@ -236,6 +237,7 @@ Note: As an open-source project, these features are also available for free via 
     <System:String x:Key="EnjoyingAppText" xml:space="preserve">Enjoying the app? Star it on GitHub,
 or leave a review on Microsoft Store!</System:String>
     <System:String x:Key="GitHubRepoLink">GitHub Repository</System:String>
+    <System:String x:Key="UpstreamProjects">Upstream projects</System:String>
     <System:String x:Key="SponsorMeLink">Sponsor me</System:String>
     <System:String x:Key="BuyMeCoffeeLink">Buy me a coffee</System:String>
     <System:String x:Key="CloseButton">Close</System:String>

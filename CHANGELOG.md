@@ -19,6 +19,12 @@ The [upstream sync log](docs/lyrics-integration/upstream-sync.md) records later 
 
 ### Fixed
 
+- Match the active player by its app ID, registered path or complete executable name. Recheck
+  the target after a restart and skip player volume changes when the match is ambiguous
+- Let both media layouts close after the last player exits. Clear old artwork, controls and
+  player details while the always-visible flyout is empty
+- Send feedback and repository links to DC1024/FluentFlyout and list both upstream projects
+  separately on the About page
 - Keep simultaneous launches from registering multiple instances with Windows. A second
   manual launch opens settings in the existing instance while logon launches stay silent
 - Retry audio session discovery after a temporary device failure and ignore late volume

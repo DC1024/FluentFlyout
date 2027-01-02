@@ -3,6 +3,7 @@
 
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
+using FluentFlyout.Classes.Utils;
 using FluentFlyoutWPF.Classes;
 using FluentFlyoutWPF.Models;
 using FluentFlyoutWPF.ViewModels;
@@ -181,6 +182,59 @@ public sealed class AudioDeviceLifecycleTests
         Assert.Equal(AudioSessionState.AudioSessionStateExpired, session.State);
         Assert.Equal(0.4f, session.Volume);
         Assert.Empty(player.Writes);
+    }
+
+    [Fact]
+    public void PlayerWheelAndTooltipFollowRestartWithoutUsingTheRecycledPidOrMaster()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var output = new Output(0.75f, false);
+            var previous = new Output(0.2f, false);
+            var replacement = new Output(0.5f, false);
+            var running = new List<PlayerProcess> { new(11, 100, @"C:\Player\Music.exe") };
+            var resolver = new PlayerProcessResolver(_ => default, () => running, id => running.Find(p => p.Id == id));
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), () => output);
+            using var mixer = new VolumeMixerViewModel(devices, resolver);
+            mixer.Sessions.Add(new(previous, "Music", 11, AudioSessionState.AudioSessionStateActive, null));
+            mixer.Sessions.Add(new(replacement, "Music", 12, AudioSessionState.AudioSessionStateActive, null));
+            Assert.Equal(0.2f, mixer.GetPlayerVolume("Music.exe"));
+
+            running[0] = new(11, 200, @"C:\Music\Other.exe");
+            Assert.Null(mixer.GetPlayerVolume("Music.exe"));
+            Assert.False(mixer.TryAdjustPlayerVolume("Music.exe", 0.05f));
+            running.Add(new(12, 300, @"C:\Player\Music.exe"));
+            Assert.True(mixer.TryAdjustPlayerVolume("Music.exe", 0.05f));
+            Assert.Equal(0.55f, mixer.GetPlayerVolume("Music.exe"));
+            running.Add(new(13, 400, @"D:\Other\Music.exe"));
+            Assert.False(mixer.TryAdjustPlayerVolume("Music.exe", 0.05f));
+            Assert.Null(mixer.GetPlayerVolume("Music.exe"));
+            Assert.Equal(["volume"], replacement.Writes);
+            Assert.Empty(previous.Writes);
+            Assert.Empty(output.Writes);
+            return true;
+        });
+    }
+
+    [Fact]
+    public void PlayerIsCheckedAgainBetweenResolutionAndTheAudioWrite()
+    {
+        WpfStaHost.Invoke(() =>
+        {
+            var output = new Output(0.75f, false);
+            var other = new Output(0.2f, false);
+            var player = new PlayerProcess(11, 100, @"C:\Player\Music.exe");
+            int reads = 0;
+            var resolver = new PlayerProcessResolver(_ => default, () => [player],
+                _ => ++reads == 1 ? player : new(11, 200, @"C:\Other.exe"));
+            using var devices = new AudioDeviceMonitor(Dispatcher.CurrentDispatcher, new(), () => output);
+            using var mixer = new VolumeMixerViewModel(devices, resolver);
+            mixer.Sessions.Add(new(other, "Other", 11, AudioSessionState.AudioSessionStateActive, null));
+            Assert.False(mixer.TryAdjustPlayerVolume("Music.exe", 0.05f));
+            Assert.Empty(other.Writes);
+            Assert.Empty(output.Writes);
+            return true;
+        });
     }
 
     [Fact]

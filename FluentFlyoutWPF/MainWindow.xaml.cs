@@ -343,10 +343,7 @@ public partial class MainWindow : MicaWindow
             GetActiveMediaSession() is not { } activeSession)
             return null;
 
-        int? processId = MediaPlayerData.GetAndCacheProcessId(activeSession.Id);
-        return processId.HasValue
-            ? volumeMixerViewModel.GetSessionVolume(processId.Value)
-            : null;
+        return volumeMixerViewModel.GetPlayerVolume(activeSession.Id);
     }
 
     internal bool TryAdjustTaskbarVolume(float delta)
@@ -366,8 +363,7 @@ public partial class MainWindow : MicaWindow
             case 2:
                 if (GetActiveMediaSession() is not { } activeSession) return false;
 
-                int? processId = MediaPlayerData.GetAndCacheProcessId(activeSession.Id);
-                return processId.HasValue && volumeMixerViewModel.TryAdjustSessionVolume(processId.Value, delta);
+                return volumeMixerViewModel.TryAdjustPlayerVolume(activeSession.Id, delta);
             default:
                 return false;
         }
@@ -731,24 +727,6 @@ public partial class MainWindow : MicaWindow
         UpdateTaskbarPlaybackProgress(activeSession, playbackInfo);
     }
 
-    public void reportBug(object? sender, EventArgs e)
-    {
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = "https://github.com/unchihugo/FluentFlyout/issues/new/choose",
-            UseShellExecute = true
-        });
-    }
-
-    private void openRepository(object? sender, EventArgs e)
-    {
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = "https://github.com/unchihugo/FluentFlyout",
-            UseShellExecute = true
-        });
-    }
-
     public void openLogsFolder(object? sender, EventArgs e)
     {
         try
@@ -790,7 +768,7 @@ public partial class MainWindow : MicaWindow
         if (focusedSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
-            if (IsVisible) SetSeekTarget(null);
+            if (IsVisible) UpdateUI(null);
             return;
         }
 
@@ -845,7 +823,7 @@ public partial class MainWindow : MicaWindow
         if (currentActiveSession == null)
         {
             taskbarWindow?.UpdateUi("-", "-", null, GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed);
-            if (IsVisible) SetSeekTarget(null);
+            if (IsVisible) UpdateUI(null);
             return;
         }
 
@@ -920,6 +898,7 @@ public partial class MainWindow : MicaWindow
             return;
         }
         if (_isCleaningUp) return;
+        MediaPlayerData.Forget(mediaSession.Id);
         if (!string.IsNullOrEmpty(SettingsManager.Current.PinnedSessionId)
             && SettingsManager.Current.PinnedSessionId == mediaSession.Id)
         {
@@ -1054,6 +1033,14 @@ public partial class MainWindow : MicaWindow
     /// </param>
     public async void ShowMediaFlyout(bool toggleMode = false, bool forceShow = false, bool withVolume = false)
     {
+        // Dismissing an existing window never depends on a live player or
+        // the checks that prevent opening a new flyout over a fullscreen app.
+        if (toggleMode && IsVisible && !_isHiding)
+        {
+            await HideMediaFlyoutAsync(withVolume);
+            return;
+        }
+
         var activeSession = GetActiveMediaSession();
         if (activeSession == null ||
             (!forceShow && !SettingsManager.Current.MediaFlyoutEnabled) ||
@@ -1061,21 +1048,6 @@ public partial class MainWindow : MicaWindow
             return;
 
         bool showVolumeTogether = withVolume && SettingsManager.Current.VolumeControlEnabled;
-
-        // If in toggle mode and flyout is visible, close it
-        if (toggleMode && Visibility == Visibility.Visible && !_isHiding)
-        {
-            if (showVolumeTogether)
-                volumeMixerWindow?.HideFlyout(); // start both close animations back to back
-
-            CloseAnimation(this);
-            _isHiding = true;
-            cts.Cancel();
-            await Task.Delay(getDuration());
-            if (_isHiding) Hide();
-            return;
-        }
-
         UpdateUI(activeSession);
 
         if (nextUpWindow != null) // close NextUpWindow if it's open
@@ -1125,12 +1097,8 @@ public partial class MainWindow : MicaWindow
 
                     if (!mouseOverMedia && !mouseOverVolume)
                     {
-                        CloseAnimation(this);
-                        _isHiding = true;
-                        await Task.Delay(getDuration());
-                        if (_isHiding == false) return;
-                        Hide();
-                        break;
+                        await HideMediaFlyoutAsync(withVolume: false);
+                        return;
                     }
                 }
             }
@@ -1139,6 +1107,21 @@ public partial class MainWindow : MicaWindow
         {
             // task was canceled, do nothing
         }
+    }
+
+    private async Task HideMediaFlyoutAsync(bool withVolume)
+    {
+        if (!IsVisible || _isHiding || _isCleaningUp) return;
+        _isHiding = true;
+        var closing = cts;
+        closing.Cancel();
+        if (withVolume && SettingsManager.Current.VolumeControlEnabled)
+            volumeMixerWindow?.HideFlyout();
+
+        CloseAnimation(this);
+        await Task.Delay(getDuration());
+        // A keypress can reopen the window while its close animation is running.
+        if (_isHiding && !_isCleaningUp && ReferenceEquals(closing, cts)) Hide();
     }
 
     private void UpdateMediaFlyoutCloseButtonVisibility()
@@ -1167,9 +1150,21 @@ public partial class MainWindow : MicaWindow
             if (mediaSession?.ControlSession is not { } controlSession)
             {
                 SetSeekTarget(null);
-                SongTitle.Text = "No media playing";
+                if (_mediaSessionSupportsSeekbar)
+                {
+                    _mediaSessionSupportsSeekbar = false;
+                    UpdateUILayout();
+                }
+                Seekbar.IsEnabled = false;
+                SongTitle.SetResourceReference(TextBlock.TextProperty, "MediaFlyoutNoMedia");
                 SongArtist.Text = string.Empty;
                 _songCover.Source = null;
+                SongImagePlaceholder.Visibility = Visibility.Visible;
+                BackgroundImageStyle1.Source = BackgroundImageStyle2.Source = BackgroundImageStyle3.Source = null;
+                MediaId.Text = string.Empty;
+                MediaIdIcon.Source = null;
+                MediaIdButton.Visibility = Visibility.Collapsed;
+                ControlRepeat.Visibility = ControlShuffle.Visibility = Visibility.Collapsed;
                 SymbolPlayPause.Symbol = Wpf.Ui.Controls.SymbolRegular.Stop16;
                 ControlPlayPause.IsEnabled = false;
                 ControlPlayPause.Opacity = 0.35;
@@ -2188,9 +2183,6 @@ public partial class MainWindow : MicaWindow
         }
     }
 
-    private void MediaFlyoutCloseButton_Click(object sender, RoutedEventArgs e)
-    {
-        // Use the updated ShowMediaFlyout method with toggle mode to close the flyout
-        ShowMediaFlyout(toggleMode: true, withVolume: true);
-    }
+    private async void MediaFlyoutCloseButton_Click(object sender, RoutedEventArgs e) =>
+        await HideMediaFlyoutAsync(withVolume: true);
 }

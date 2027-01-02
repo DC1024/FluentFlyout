@@ -15,6 +15,7 @@
     FontFamily="{Binding FontFamily}"
     FlowDirection="{Binding FlowDirection}"
     Loaded="MicaWindow_Loaded"
+    xmlns:services="clr-namespace:FluentFlyoutWPF.Classes.Services"
     xmlns:viewModels="clr-namespace:FluentFlyoutWPF.ViewModels"
     d:DataContext="{d:DesignInstance viewModels:UserSettings}"
     >
@@ -268,7 +269,7 @@
                         </ui:MenuItem.Icon>
                     </ui:MenuItem>
                     <Separator></Separator>
-                    <ui:MenuItem x:Name="NotifyIconRepository" Header="{DynamicResource TrayIcon_GitHubRepositoryOption}" Click="openRepository">
+                    <ui:MenuItem x:Name="NotifyIconRepository" ToolTip="{x:Static services:ProjectLinks.RepositoryName}" Header="{DynamicResource TrayIcon_GitHubRepositoryOption}" Command="{x:Static services:ProjectLinks.Open}" CommandParameter="{x:Static services:ProjectLinks.Repository}">
                         <ui:MenuItem.Icon>
                             <ui:SymbolIcon Symbol="DocumentChevronDouble20"/>
                         </ui:MenuItem.Icon>
@@ -278,7 +279,7 @@
                             <ui:SymbolIcon Symbol="FolderOpen20"/>
                         </ui:MenuItem.Icon>
                     </ui:MenuItem>
-                    <ui:MenuItem x:Name="NotifyIconReportBug" Header="{DynamicResource TrayIcon_ReportBugOption}" Click="reportBug">
+                    <ui:MenuItem x:Name="NotifyIconReportBug" Header="{DynamicResource TrayIcon_ReportBugOption}" Command="{x:Static services:ProjectLinks.Open}" CommandParameter="{x:Static services:ProjectLinks.ReportBug}">
                         <ui:MenuItem.Icon>
                             <ui:SymbolIcon Symbol="Bug20"/>
                         </ui:MenuItem.Icon>

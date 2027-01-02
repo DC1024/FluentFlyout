@@ -191,6 +191,24 @@ jobs:
             throw
           }
 
+      - name: 验证无媒体会话时的浮窗关闭与清理
+        if: github.event_name == 'workflow_dispatch' && steps.skip.outputs.skip != 'true'
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          HTTPS_PROXY: http://127.0.0.1:1
+          HTTP_PROXY: http://127.0.0.1:1
+          NO_PROXY: ''
+        run: |
+          $unpacked = Join-Path $env:RUNNER_TEMP portable
+          dotnet exec --runtimeconfig "$unpacked/FluentFlyoutLyrics.runtimeconfig.json" `
+            --depsfile "$unpacked/FluentFlyoutLyrics.deps.json" "$unpacked/Probe.Screenshot.dll" --media-flyout --minimized 2>&1 | Tee-Object -Variable flyoutLog
+          if ($LASTEXITCODE -ne 0) {
+            $detail = ($flyoutLog | Select-Object -First 32) -join ' '
+            Write-Output "::error title=WPF media flyout::$($detail.Replace('%', '%25'))"
+            exit 1
+          }
+
       - name: 归档便携版
         if: steps.skip.outputs.skip != 'true'
         uses: actions/upload-artifact@v7

@@ -2,331 +2,169 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using static FluentFlyout.Classes.NativeMethods;
+
 namespace FluentFlyout.Classes.Utils;
 
 public static class MediaPlayerData
 {
     private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
-
-    private class CachedMediaPlayerInfo
-    {
-        public required string Title { get; set; }
-        public ImageSource? Icon { get; set; }
-        public int ProcessId { get; set; }
-        public required DateTime ProcessIdCheckedAt { get; set; }
-    }
-    // cache for media player info to avoid redundant process lookups
-    private static readonly ConcurrentDictionary<string, CachedMediaPlayerInfo> mediaPlayerCache = [];
-
-    // id variants of media players where the key is the mediaPlayerId and the value is the mediaPlayerCache key
-    private static readonly ConcurrentDictionary<string, string> mediaPlayerIdVariants = [];
-
-    private static Process[]? cachedProcesses = null;
-    private static DateTime lastCacheTime = DateTime.MinValue;
-    private const int CACHE_DURATION_SECONDS = 5;
+    internal static readonly PlayerProcessResolver Resolver = new(ResolveViaAppsFolder, EnumeratePlayers, ReadProcess, HasMainWindow);
+    private static readonly ConcurrentDictionary<string, (string Title, ImageSource? Icon)> FileData = new(StringComparer.OrdinalIgnoreCase);
 
     public static (string, ImageSource?) GetAndCacheMediaPlayerData(string mediaPlayerId)
     {
-        if (mediaPlayerCache.TryGetValue(mediaPlayerId, out var cachedInfo)
-            || mediaPlayerIdVariants.TryGetValue(mediaPlayerId, out var variantKey)
-            && mediaPlayerCache.TryGetValue(variantKey, out cachedInfo))
+        var player = Resolver.Resolve(mediaPlayerId);
+        var path = player.Process?.Path ?? player.Registration.TargetPath;
+        if (path == null) return (player.Registration.Title ?? mediaPlayerId, null);
+
+        var file = GetFileData(path);
+        return (player.Registration.Title ?? file.Title, file.Icon);
+    }
+
+    public static int? GetAndCacheProcessId(string mediaPlayerId) =>
+        Resolver.Resolve(mediaPlayerId, forAction: true).Process?.Id;
+
+    internal static void Forget(string mediaPlayerId) => Resolver.Forget(mediaPlayerId);
+
+    private static IEnumerable<PlayerProcess> EnumeratePlayers()
+    {
+        using var current = Process.GetCurrentProcess();
+        int session = current.SessionId;
+        foreach (var process in Process.GetProcesses())
         {
-            return (cachedInfo.Title, cachedInfo.Icon);
-        }
-
-        string mediaTitle = mediaPlayerId;
-        ImageSource? mediaIcon = null;
-
-        // get sanitized media title name
-        string[] mediaSessionIdVariants = mediaPlayerId.Split('.');
-
-        // remove common non-informative substrings
-        var variants = mediaSessionIdVariants.Select(variant =>
-            variant.Replace("com", "", StringComparison.OrdinalIgnoreCase)
-                   .Replace("github", "", StringComparison.OrdinalIgnoreCase)
-                   .Replace("exe", "", StringComparison.OrdinalIgnoreCase)
-                   .Trim()
-        ).Where(variant => !string.IsNullOrWhiteSpace(variant)).ToList();
-
-        // add original id to the end of the array to ensure at least one variant
-        variants.Add(mediaPlayerId);
-        if (variants.Any(v => v.Contains("MicrosoftEdge", StringComparison.OrdinalIgnoreCase)
-            || v.Equals("MSEdge", StringComparison.OrdinalIgnoreCase)
-            || v.EndsWith("!MSEdge", StringComparison.OrdinalIgnoreCase))) variants.Add("msedge");
-
-        Process[] processes;
-
-        // use cache to avoid frequent process enumeration
-        if (cachedProcesses == null || (DateTime.Now - lastCacheTime).TotalSeconds > CACHE_DURATION_SECONDS)
-        {
-            cachedProcesses = Process.GetProcesses();
-            lastCacheTime = DateTime.Now;
-        }
-
-        processes = cachedProcesses;
-
-        var processData = processes.Select(p =>
+            using (process)
             {
                 try
                 {
-                    // pre-filter processes without a main window handle unless they are an exact match to the media player id
-                    bool isExactMatch = variants.Contains(p.ProcessName, StringComparer.OrdinalIgnoreCase);
-                    if (!isExactMatch && p.MainWindowHandle == IntPtr.Zero)
-                    {
-                        return null;
-                    }
-
-                    var mainModule = p.MainModule;
-                    if (mainModule == null) return null;
-
-                    string path = mainModule.FileName;
-
-                    if (isExactMatch || variants.Any(v => path.Contains(v, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        // prioritize the FileDescription for a user-friendly name
-                        // fall back to MainWindowTitle if the description is empty
-                        string title = !string.IsNullOrWhiteSpace(mainModule.FileVersionInfo.FileDescription)
-                                        ? mainModule.FileVersionInfo.FileDescription
-                                        : p.MainWindowTitle;
-
-                        return new { Title = title, Path = path, ProcessId = p.Id, IsExactMatch = isExactMatch };
-                    }
+                    if (process.SessionId != session) continue;
                 }
-                catch (System.ComponentModel.Win32Exception)
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
                 {
-                    // silently ignore the exception for inaccessible processes
+                    continue; // The process exited or cannot be inspected.
                 }
-                catch (InvalidOperationException)
-                {
-                    // process exited while being inspected
-                }
-                return null;
-            })
-            .OrderByDescending(data => data != null && data.IsExactMatch)
-            .FirstOrDefault(data => data != null); // use first result
-
-        if (processData == null)
-        {
-            var (shellTitle, shellIcon) = ResolveViaAppsFolder(mediaPlayerId);
-            if (shellTitle == null) return (mediaTitle, mediaIcon);
-
-            mediaPlayerCache[mediaPlayerId] = new CachedMediaPlayerInfo
-            {
-                Title = shellTitle,
-                Icon = shellIcon,
-                ProcessId = -1, // no process match, -1 avoids colliding with real PIDs
-                ProcessIdCheckedAt = DateTime.UtcNow
-            };
-
-            return (shellTitle, shellIcon);
+                if (ReadProcess(process.Id) is { } player) yield return player;
+            }
         }
-
-        mediaTitle = !string.IsNullOrWhiteSpace(processData.Title) ? processData.Title : mediaPlayerId;
-
-        // check cache again because we have the sanitized title
-        if (mediaPlayerCache.TryGetValue(mediaTitle, out cachedInfo))
-        {
-            // map the original id to the sanitized title for future lookups
-            mediaPlayerIdVariants[mediaPlayerId] = mediaTitle;
-            return (cachedInfo.Title, cachedInfo.Icon);
-        }
-
-        mediaIcon = GetIconFromPath(processData.Path);
-
-        mediaPlayerCache[mediaPlayerId] = new CachedMediaPlayerInfo
-        {
-            Title = mediaTitle,
-            Icon = mediaIcon,
-            ProcessId = processData.ProcessId,
-            ProcessIdCheckedAt = DateTime.UtcNow
-        };
-
-        return (mediaTitle, mediaIcon);
     }
 
-    public static int? GetAndCacheProcessId(string mediaPlayerId)
+    private static PlayerProcess? ReadProcess(int id)
     {
-        GetAndCacheMediaPlayerData(mediaPlayerId);
+        // Read the path, application ID and creation time from one handle. A PID
+        // alone may already refer to a different process when a player restarts.
+        using var process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id);
+        if (process.IsInvalid) return null;
+        Span<char> path = stackalloc char[1024];
+        uint length = (uint)path.Length;
+        if (!QueryFullProcessImageName(process, 0, path, ref length)) return null;
+        Span<char> appId = stackalloc char[256];
+        uint size = (uint)appId.Length;
+        string? applicationId = GetApplicationUserModelId(process, ref size, appId) == 0 && size > 1
+            ? new string(appId[..((int)size - 1)]) : null;
+        if (!GetProcessTimes(process, out var started, out var exited, out _, out _) || exited != 0) return null;
+        return new PlayerProcess(id, started, new string(path[..(int)length]), applicationId);
+    }
 
-        string cacheKey;
-        if (mediaPlayerCache.TryGetValue(mediaPlayerId, out var cachedInfo))
+    private static bool HasMainWindow(int id)
+    {
+        try
         {
-            cacheKey = mediaPlayerId;
+            using var process = Process.GetProcessById(id);
+            return process.MainWindowHandle != IntPtr.Zero;
         }
-        else if (mediaPlayerIdVariants.TryGetValue(mediaPlayerId, out var variantKey)
-            && mediaPlayerCache.TryGetValue(variantKey, out cachedInfo))
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
-            cacheKey = variantKey;
+            return false;
         }
-        else
-        {
-            return null;
-        }
-
-        if (cachedInfo.ProcessId > 0)
-            return cachedInfo.ProcessId;
-
-        if (DateTime.UtcNow - cachedInfo.ProcessIdCheckedAt < TimeSpan.FromSeconds(CACHE_DURATION_SECONDS))
-            return null;
-
-        mediaPlayerCache.TryRemove(cacheKey, out _);
-        mediaPlayerIdVariants.TryRemove(mediaPlayerId, out _);
-        GetAndCacheMediaPlayerData(mediaPlayerId);
-
-        if (!mediaPlayerCache.TryGetValue(mediaPlayerId, out cachedInfo)
-            && (!mediaPlayerIdVariants.TryGetValue(mediaPlayerId, out var refreshedVariantKey)
-            || !mediaPlayerCache.TryGetValue(refreshedVariantKey, out cachedInfo)))
-            return null;
-
-        return cachedInfo.ProcessId > 0 ? cachedInfo.ProcessId : null;
     }
 
     public static bool TryActivateMediaPlayer(string mediaPlayerId, string? mediaTitle = null)
     {
-        GetAndCacheMediaPlayerData(mediaPlayerId);
-        if (!mediaPlayerCache.TryGetValue(mediaPlayerId, out var cachedInfo)
-            && (!mediaPlayerIdVariants.TryGetValue(mediaPlayerId, out var variantKey)
-            || !mediaPlayerCache.TryGetValue(variantKey, out cachedInfo))) return false;
-
         try
         {
-            using var process = Process.GetProcessById(cachedInfo.ProcessId);
+            var target = Resolver.Resolve(mediaPlayerId, forAction: true).Process;
+            if (target == null) return false;
+            using var process = Process.GetProcessById(target.Id);
+            if (process.StartTime.ToFileTimeUtc() != target.StartTime) return false;
+
+            if (IsBrowser(process.ProcessName))
+                return TryActivateBrowserTab(target.Id, mediaTitle);
             IntPtr handle = process.MainWindowHandle;
-            if (IsBrowser(process.ProcessName)) return TryActivateBrowserTab(process.ProcessName, mediaTitle);
-
-            if (handle == IntPtr.Zero)
-            {
-                foreach (var candidate in Process.GetProcessesByName(process.ProcessName))
-                {
-                    handle = candidate.MainWindowHandle;
-                    candidate.Dispose();
-                    if (handle != IntPtr.Zero) break;
-                }
-            }
-
             if (handle != IntPtr.Zero)
             {
                 if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
                 return SetForegroundWindow(handle);
             }
 
-            string? path = process.MainModule?.FileName;
-            if (!string.IsNullOrWhiteSpace(path) && !IsBrowser(System.IO.Path.GetFileNameWithoutExtension(path)))
-            {
-                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-                return true;
-            }
+            // Some tray players bring their existing window forward on a second launch.
+            if (!target.IsSameInstance(ReadProcess(target.Id))) return false;
+            using var launched = Process.Start(new ProcessStartInfo(target.Path) { UseShellExecute = true });
+            return true;
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "Failed to activate media player");
+            return false;
         }
-
-        return false;
     }
 
-    private static bool TryActivateBrowserTab(string processName, string? mediaTitle)
+    private static bool TryActivateBrowserTab(int processId, string? mediaTitle)
     {
-        if (!IsBrowser(processName) || string.IsNullOrWhiteSpace(mediaTitle)) return false;
+        if (string.IsNullOrWhiteSpace(mediaTitle)) return false;
+        var windows = AutomationElement.RootElement.FindAll(TreeScope.Children,
+            new AndCondition(
+                new PropertyCondition(AutomationElement.ProcessIdProperty, processId),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window)));
 
-        foreach (var browserProcess in Process.GetProcessesByName(processName))
+        foreach (AutomationElement window in windows)
         {
-            try
+            IntPtr handle = new(window.Current.NativeWindowHandle);
+            if (handle == IntPtr.Zero) continue;
+            var tabs = window.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+            foreach (AutomationElement tab in tabs)
             {
-                var windows = AutomationElement.RootElement.FindAll(TreeScope.Children,
-                    new AndCondition(
-                        new PropertyCondition(AutomationElement.ProcessIdProperty, browserProcess.Id),
-                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window)));
+                if (!tab.Current.Name.Contains(mediaTitle, StringComparison.OrdinalIgnoreCase)) continue;
+                if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern))
+                    ((SelectionItemPattern)pattern).Select();
+                else if (tab.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+                    ((InvokePattern)pattern).Invoke();
+                else continue;
 
-                foreach (AutomationElement window in windows)
-                {
-                    IntPtr handle = new(window.Current.NativeWindowHandle);
-                    if (handle == IntPtr.Zero) continue;
-                    if (IsIconic(handle))
-                    {
-                        ShowWindow(handle, SW_RESTORE);
-                        Thread.Sleep(100);
-                    }
-
-                    var tabs = window.FindAll(TreeScope.Descendants,
-                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-
-                    foreach (AutomationElement tab in tabs)
-                    {
-                        if (!tab.Current.Name.Contains(mediaTitle, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern))
-                            ((SelectionItemPattern)pattern).Select();
-                        else if (tab.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
-                            ((InvokePattern)pattern).Invoke();
-                        else continue;
-
-                        if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
-                        return SetForegroundWindow(handle);
-                    }
-                }
-            }
-            catch { }
-            finally
-            {
-                browserProcess.Dispose();
+                if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
+                return SetForegroundWindow(handle);
             }
         }
-
         return false;
     }
 
     private static bool IsBrowser(string processName) =>
-        new[] { "chrome", "msedge" }
-        .Contains(processName, StringComparer.OrdinalIgnoreCase);
+        processName.Equals("chrome", StringComparison.OrdinalIgnoreCase)
+        || processName.Equals("msedge", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Extracts the associated icon for a given process ID. Returns null if the process is inaccessible.
-    /// </summary>
-    public static ImageSource? GetAndCacheProcessIcon(int processId, string title)
+    // Mixer display names are neither unique nor stable. Cache only the file
+    // assets by path and never use mixer icons to infer a player PID.
+    public static ImageSource? GetAndCacheProcessIcon(int processId) =>
+        processId > 0 && ReadProcess(processId) is { } process ? GetFileData(process.Path).Icon : null;
+
+    private static (string Title, ImageSource? Icon) GetFileData(string path) => FileData.GetOrAdd(path, static exe =>
     {
-        try
+        string? name = null;
+        try { name = FileVersionInfo.GetVersionInfo(exe).FileDescription; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         {
-            if (title == "System sounds") return null;
-
-            // search in cache
-            foreach (var item in mediaPlayerCache.Values)
-            {
-                if (item.ProcessId == processId)
-                {
-                    return item.Icon;
-                }
-            }
-
-            var process = Process.GetProcessById(processId);
-            var path = process.MainModule?.FileName;
-            if (path == null) return null;
-
-            // store in cache for future lookups
-            var icon = GetIconFromPath(path);
-            if (icon != null)
-            {
-                mediaPlayerCache[title] = new CachedMediaPlayerInfo
-                {
-                    Title = title,
-                    Icon = icon,
-                    ProcessId = processId,
-                    ProcessIdCheckedAt = DateTime.UtcNow
-                };
-            }
-
-            return icon;
+            Logger.Debug(ex, "Player description unavailable");
         }
-        catch
-        {
-            return null;
-        }
-    }
+        return (string.IsNullOrWhiteSpace(name) ? Path.GetFileNameWithoutExtension(exe) : name, GetIconFromPath(exe));
+    });
 
     private static ImageSource? GetIconFromPath(string exePath)
     {
@@ -355,32 +193,33 @@ public static class MediaPlayerData
     /// the same way the native media flyout does. Handles apps whose session id
     /// doesn't match their process path, e.g. Firefox-based browsers (#949).
     /// </summary>
-    private static (string? Title, ImageSource? Icon) ResolveViaAppsFolder(string appUserModelId)
+    private static PlayerRegistration ResolveViaAppsFolder(string appUserModelId)
     {
         try
         {
             var shellType = Type.GetTypeFromProgID("Shell.Application");
-            if (shellType == null) return (null, null);
+            if (shellType == null) return default;
 
             dynamic shell = Activator.CreateInstance(shellType)!;
             dynamic? item = shell.NameSpace("shell:AppsFolder")?.ParseName(appUserModelId);
-            if (item == null) return (null, null);
+            if (item == null) return default;
 
             string name = item.Name;
-            if (string.IsNullOrWhiteSpace(name)) return (null, null);
+            if (string.IsNullOrWhiteSpace(name)) return default;
 
             // desktop apps expose their start menu shortcut target, so the icon can
             // be extracted the same way as everywhere else; packaged apps don't
             // have one and keep a null icon
             var targetPath = item.ExtendedProperty("System.Link.TargetParsingPath") as string;
-            ImageSource? icon = targetPath != null ? GetIconFromPath(targetPath) : null;
-
-            return (name, icon);
+            if (targetPath == null || !Path.IsPathFullyQualified(targetPath)
+                || !targetPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                targetPath = null;
+            return new PlayerRegistration(name, targetPath);
         }
         catch
         {
             // id is not registered in the apps folder, nothing we can do
-            return (null, null);
+            return default;
         }
     }
 }
